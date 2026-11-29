@@ -1,151 +1,280 @@
 import atexit
+from contextlib import ExitStack
 import fcntl
+import os
 from pathlib import Path
 import re
+from select import poll, POLLIN
 import subprocess
+import sys
+import time
 
 import cv2
 import numpy as np
 
 
-WIDTH, HEIGHT = 640, 480
-GROUPS_PER_ROW = 26
-FRAME_LENGTH = HEIGHT * GROUPS_PER_ROW * 32
-BYTE_OFFSETS, BIT_SHIFTS = divmod(np.arange(25, dtype=np.uint16) * 10, 8)
+# IPU3 packs 25 little-endian 10-bit samples into each 32-byte group.
+PIXELS_PER_GROUP = 25
+BYTES_PER_GROUP = 32
+BYTE_OFFSETS, BIT_SHIFTS = divmod(np.arange(PIXELS_PER_GROUP, dtype=np.uint16) * 10, 8)
+
+ENTITY = re.compile(r'^- entity \d+: ([^\n]+?) \([^\n]*\)\n(.*?)(?=^- entity |\Z)', re.M | re.S)
+SENSOR_LINK = re.compile(r'<- "([^"]+)":(\d+) \[([^\]]*)\]')
+PAD_FORMAT = re.compile(r"\[(?:stream:\s*0\s+)?(fmt:[^\n\]]+)")
+MEDIA_SIZE = re.compile(r"^fmt:Y10_1X10/(\d+)x(\d+)")
 
 
 def command(*args):
-    return subprocess.check_output(args, text=True, timeout=5)
+    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT,
+                                   timeout=3, env={**os.environ, "LC_ALL": "C"})
+
+
+def video_format(output):
+    size = re.search(r"Width/Height\s*:\s*(\d+)\s*/\s*(\d+)", output)
+    fourcc = re.search(r"Pixel Format\s*:\s*'([^']+)'", output)
+    if not size or not fourcc:
+        raise RuntimeError("Could not read the CIO2 capture format")
+    return int(size[1]), int(size[2]), fourcc[1]
+
+
+def frame_layout(output):
+    width, height, fourcc = video_format(output)
+    stride = re.search(r"Bytes per Line\s*:\s*(\d+)", output)
+    length = re.search(r"Size Image\s*:\s*(\d+)", output)
+    planes = re.search(r"Number of planes\s*:\s*(\d+)", output)
+    if fourcc != "ip3y" or not stride or not length or not planes or planes[1] != "1":
+        raise RuntimeError("CIO2 did not negotiate single-plane packed IPU3 Y10 (ip3y)")
+    stride, length = int(stride[1]), int(length[1])
+    packed_width = ((width + PIXELS_PER_GROUP - 1) // PIXELS_PER_GROUP) * BYTES_PER_GROUP
+    if not width or not height or stride < packed_width or length < height * stride:
+        raise RuntimeError("CIO2 reported an invalid IPU3 frame layout")
+    return width, height, stride, length
+
+
+def unpack_frame(payload, width, height, stride):
+    groups = (width + PIXELS_PER_GROUP - 1) // PIXELS_PER_GROUP
+    rows = np.frombuffer(payload, dtype=np.uint8, count=height * stride).reshape(height, stride)
+    packed = rows[:, :groups * BYTES_PER_GROUP].reshape(height, groups, BYTES_PER_GROUP)
+    pairs = packed[..., BYTE_OFFSETS].astype(np.uint16)
+    pairs |= packed[..., BYTE_OFFSETS + 1].astype(np.uint16) << 8
+    return ((pairs >> BIT_SHIFTS) & 1023).reshape(height, -1)[:, :width]
 
 
 class IPU3Reader:
-    """Read the Surface Laptop 1 OV7251 via the CIO2 capture node."""
+    """Read packed monochrome frames from an Intel IPU3 CIO2 capture node."""
 
-    def __init__(self, device, lock_dir, use_strobe=False):
+    def __init__(self, device, config):
         self.device = Path(device).resolve(strict=True)
-        self.media = None
-        self.pad = None
-        self.enabled_link = None
-        self.original_pad = None
-        self.original_format = None
-        self.original_controls = None
-        self.sensor = None
+        self.use_strobe = config.getboolean("video", "ipu3_strobe", fallback=False)
+        self.frame_timeout = max(config.getint("video", "timeout", fallback=4), 1)
+        self.cleanup = ExitStack()
         self.process = None
-        self.use_strobe = use_strobe
-        self.lock = (Path(lock_dir) / "camera.lock").open("a")
         try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self._start()
+            self._configure(config)
+        except subprocess.CalledProcessError as error:
+            self.release()
+            raise RuntimeError(error.output.strip() or str(error)) from error
         except BaseException:
             self.release()
             raise
         atexit.register(self.release)
 
-    def _start(self):
+    def _find_media_device(self):
         for media in sorted(Path("/dev").glob("media[0-9]*")):
-            topology = command("media-ctl", "-d", media, "-p")
-            capture = re.search(
-                r'^- entity \d+: ipu3-cio2 (\d+) \([^\n]+\n[^\n]*\n'
-                rf'\s*device node name {re.escape(str(self.device))}\s*$',
-                topology, re.MULTILINE,
-            )
-            if capture:
-                self.media = media
-                break
-        else:
-            raise RuntimeError("OV7251 receiver not found")
-        port = f"ipu3-csi2 {capture.group(1)}"
-        self.pad = f'"{port}":0'
-        receiver = re.search(rf'^- entity \d+: {port} \([^\n]+\n(.*?)(?=^- entity|\Z)',
-                             topology, re.MULTILINE | re.DOTALL)
-        link = re.search(r'<- "(ov7251 [^"]+)":0 \[([^\]]*)\]', receiver.group(1)) if receiver else None
-        if not link:
-            raise RuntimeError("The OV7251 is not linked to the media controller")
-        self.sensor = command("media-ctl", "-d", self.media, "-e", link.group(1)).strip()
+            try:
+                topology = command("media-ctl", "-d", media, "-p")
+            except subprocess.CalledProcessError:
+                # Other cameras may be inaccessible to the current user.
+                continue
+            for name, details in ENTITY.findall(topology):
+                node = re.search(r"device node name (\S+)", details)
+                capture = re.fullmatch(r"ipu3-cio2 (\d+)", name)
+                if capture and node and node[1] == str(self.device):
+                    return media, f"ipu3-csi2 {capture[1]}"
+        raise RuntimeError(f"No IPU3 CIO2 media device found for {self.device}")
 
-        pad = command("media-ctl", "-d", self.media, "--get-v4l2", self.pad)
-        self.original_pad = re.search(r"\[stream:0 (fmt:[^\]]+)\]", pad).group(1)
-        fmt = command("v4l2-ctl", "-d", self.device, "--get-fmt-video")
-        width, height = re.search(r"Width/Height\s*:\s*(\d+)/(\d+)", fmt).groups()
-        fourcc = re.search(r"Pixel Format\s*:\s*'([^']+)'", fmt).group(1)
-        self.original_format = f"width={width},height={height},pixelformat={fourcc}"
+    def _pad_format(self, pad):
+        output = command("media-ctl", "-d", self.media, "--get-v4l2", pad)
+        match = PAD_FORMAT.search(output)
+        if not match:
+            raise RuntimeError(f"Could not read the media bus format for {pad}")
+        return match[1].strip()
 
-        if "ENABLED" not in link.group(2):
-            connection = f'"{link.group(1)}":0 -> {self.pad}'
-            command("media-ctl", "-d", self.media, "-l", f"{connection}[1]")
-            self.enabled_link = connection
-        command("media-ctl", "-d", self.media, "--set-v4l2", f"{self.pad}[fmt:Y10_1X10/640x480 field:none]")
-        active = command("v4l2-ctl", "-d", self.device, "--set-fmt-video=width=640,height=480,pixelformat=ip3y",
-                         "--get-fmt-video")
-        if not re.search(r"Bytes per Line\s*:\s*832\b", active) or "'ip3y'" not in active:
-            raise RuntimeError("Unexpected OV7251 capture format")
-        names = "exposure,analogue_gain"
+    def _restore(self, *args):
+        try:
+            command(*args)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Could not restore IPU3 camera settings: {error}", file=sys.stderr)
+
+    def _find_source(self, receiver):
+        topology = command("media-ctl", "-d", self.media, "-p")
+        entities = dict(ENTITY.findall(topology))
+        sink_details = re.search(r"^\s*pad0: Sink[^\n]*\n(.*?)(?=^\s*pad\d+:|\Z)",
+                                 entities.get(receiver, ""), re.M | re.S)
+        links = SENSOR_LINK.findall(sink_details[1]) if sink_details else []
+        active_links = [link for link in links if "ENABLED" in link[2].split(",")]
+        candidates = active_links or links
+        if len(candidates) != 1:
+            raise RuntimeError(f"Expected one camera source linked to {receiver}")
+        return candidates[0]
+
+    def _requested_controls(self, config, sensor, change_profile):
+        controls = {
+            name: value for name, value in (
+                ("exposure", config.getint("video", "exposure", fallback=-1)),
+                ("analogue_gain", config.getint("video", "ipu3_gain", fallback=-1)),
+            ) if value != -1
+        }
         if self.use_strobe:
-            names += ",strobe_output_enable"
-        settings = command("v4l2-ctl", "-d", self.sensor, f"--get-ctrl={names}")
-        values = dict(re.findall(r"^(\w+):\s*(\d+)", settings, re.MULTILINE))
-        self.original_controls = ",".join(f"{key}={values[key]}" for key in names.split(","))
-        controls = ("exposure=504,analogue_gain=16,strobe_output_enable=1" if self.use_strobe
-                    else "exposure=1000,analogue_gain=64")
-        command("v4l2-ctl", "-d", self.sensor, f"--set-ctrl={controls}")
+            controls["strobe_output_enable"] = 1
+
+        if not change_profile and not controls:
+            return controls, {}
+        listed = command("v4l2-ctl", "-d", sensor, "--list-ctrls")
+        available = set(re.findall(r"^\s*(\w+)\s+0x[\da-f]+\s+", listed, re.M))
+        missing = controls.keys() - available
+        if missing:
+            raise RuntimeError(f"IPU3 camera does not expose these controls: {', '.join(sorted(missing))}")
+        names = set(controls)
+        # Profile changes can reset controls on sensors such as the OV7251.
+        if change_profile:
+            names.update(available & {"exposure", "analogue_gain", "vertical_blanking"})
+        if not names:
+            return controls, {}
+        result = command("v4l2-ctl", "-d", sensor, "--get-ctrl=" + ",".join(sorted(names)))
+        previous = dict(re.findall(r"^(\w+):\s*(-?\d+)", result, re.M))
+        if previous.keys() != names:
+            raise RuntimeError("Could not read the IPU3 camera controls")
+        return controls, previous
+
+    def _configure(self, config):
+        fourcc = config.get("video", "pixel_format", fallback="").strip()
+        if fourcc not in ("", "ip3y"):
+            raise RuntimeError("The IPU3 recorder requires pixel_format=ip3y or an empty pixel_format")
+
+        self.media, receiver = self._find_media_device()
+        media_fd = self.cleanup.enter_context(self.media.open("rb+", buffering=0))
+        # Use the same POSIX media-device lock as libcamera.
+        fcntl.lockf(media_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        sink = f'"{receiver}":0'
+        name, pad_number, flags = self._find_source(receiver)
+        source = f'"{name}":{pad_number}'
+        sensor = command("media-ctl", "-d", self.media, "-e", name).strip()
+
+        original_source = self._pad_format(source)
+        size = MEDIA_SIZE.match(original_source)
+        if not size:
+            raise RuntimeError(f"IPU3 camera source {source} must use the Y10_1X10 media bus format")
+        width, height = int(size[1]), int(size[2])
+        requested_width = config.getint("video", "frame_width", fallback=-1)
+        requested_height = config.getint("video", "frame_height", fallback=-1)
+        requested_size = (width if requested_width == -1 else requested_width,
+                          height if requested_height == -1 else requested_height)
+        if min(requested_size) <= 0:
+            raise RuntimeError("IPU3 frame_width and frame_height must be positive or -1")
+        fps = config.getint("video", "device_fps", fallback=-1)
+
+        if fps > 0 and not re.search(r"@\d+/\d+", original_source):
+            raise RuntimeError("IPU3 camera does not report a frame interval")
+
+        change_profile = requested_size != (width, height) or fps > 0
+        controls, saved_controls = self._requested_controls(config, sensor, change_profile)
+
+        original_sink = self._pad_format(sink)
+        original_capture = video_format(command("v4l2-ctl", "-d", self.device, "--get-fmt-video"))
+        if "ENABLED" not in flags.split(","):
+            link = f"{source} -> {sink}"
+            self.cleanup.callback(self._restore, "media-ctl", "-d", self.media, "--links", f"{link}[0]")
+            command("media-ctl", "-d", self.media, "--links", f"{link}[1]")
+        self.cleanup.callback(self._restore, "media-ctl", "-d", self.media, "--set-v4l2",
+                              f"{sink}[{original_sink}]")
+        if saved_controls:
+            self.cleanup.callback(self._restore, "v4l2-ctl", "-d", sensor,
+                                  "--set-ctrl=" + ",".join(f"{name}={value}" for name, value in saved_controls.items()))
+
+        if change_profile:
+            self.cleanup.callback(self._restore, "media-ctl", "-d", self.media, "--set-v4l2",
+                                  f"{source}[{original_source}]")
+            requested_format = MEDIA_SIZE.sub(f"fmt:Y10_1X10/{requested_size[0]}x{requested_size[1]}", original_source)
+            if fps > 0:
+                requested_format = re.sub(r"@\d+/\d+", f"@1/{fps}", requested_format)
+            command("media-ctl", "-d", self.media, "--set-v4l2", f"{source}[{requested_format}]")
+            size = MEDIA_SIZE.match(self._pad_format(source))
+            if not size:
+                raise RuntimeError("IPU3 camera did not negotiate the Y10_1X10 media bus format")
+            width, height = int(size[1]), int(size[2])
+
+        command("media-ctl", "-d", self.media, "--set-v4l2", f"{sink}[fmt:Y10_1X10/{width}x{height} field:none]")
+        self.cleanup.callback(self._restore, "v4l2-ctl", "-d", self.device,
+                              "--set-fmt-video=width={},height={},pixelformat={}".format(*original_capture))
+        active = command("v4l2-ctl", "-d", self.device,
+                         f"--set-fmt-video=width={width},height={height},pixelformat=ip3y", "--get-fmt-video")
+        self.width, self.height, self.stride, self.length = frame_layout(active)
+        if (self.width, self.height) != (width, height):
+            raise RuntimeError("CIO2 capture dimensions do not match the sensor format")
+        if controls:
+            command("v4l2-ctl", "-d", sensor,
+                    "--set-ctrl=" + ",".join(f"{name}={value}" for name, value in controls.items()))
+
         self.process = subprocess.Popen(
             ["v4l2-ctl", "-d", self.device, "--stream-mmap=4", "--stream-poll", "--stream-to=-"],
-            stdout=subprocess.PIPE,
+            stdout=subprocess.PIPE, bufsize=0,
         )
+        self.cleanup.callback(self._stop_stream)
+        self.poller = poll()
+        self.poller.register(self.process.stdout, POLLIN)
+
+    def _stop_stream(self):
+        process, self.process = self.process, None
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        finally:
+            process.stdout.close()
+
+    def _read_payload(self, deadline):
+        if self.process is None:
+            return None
+        payload = bytearray()
+        while len(payload) < self.length:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not self.poller.poll(max(1, int(remaining * 1000))):
+                self.release()
+                return None
+            chunk = os.read(self.process.stdout.fileno(), self.length - len(payload))
+            if not chunk:
+                self.release()
+                return None
+            payload.extend(chunk)
+        return payload
 
     def grab(self):
-        return len(self.process.stdout.read(FRAME_LENGTH)) == FRAME_LENGTH
-
-    def _read_raw(self):
-        payload = self.process.stdout.read(FRAME_LENGTH)
-        if len(payload) != FRAME_LENGTH:
-            return None
-        groups = np.frombuffer(payload, dtype=np.uint8).reshape(HEIGHT, GROUPS_PER_ROW, 32)
-        pairs = groups[..., BYTE_OFFSETS].astype(np.uint16)
-        pairs |= groups[..., BYTE_OFFSETS + 1].astype(np.uint16) << 8
-        return ((pairs >> BIT_SHIFTS) & 1023).reshape(HEIGHT, -1)[:, :WIDTH]
+        return self._read_payload(time.monotonic() + self.frame_timeout) is not None
 
     def read(self):
-        samples = self._read_raw()
-        if samples is None:
+        deadline = time.monotonic() + self.frame_timeout
+        payload = self._read_payload(deadline)
+        if payload is None:
             return False, None
+        samples = unpack_frame(payload, self.width, self.height, self.stride)
         if self.use_strobe:
-            next_samples = self._read_raw()
-            if next_samples is None:
+            payload = self._read_payload(deadline)
+            if payload is None:
                 return False, None
-            if next_samples[::8, ::8].mean() > samples[::8, ::8].mean():
-                samples = next_samples
-        return True, cv2.rotate(samples, cv2.ROTATE_180)
+            other = unpack_frame(payload, self.width, self.height, self.stride)
+            if other[::8, ::8].mean() > samples[::8, ::8].mean():
+                samples = other
+        return True, samples
 
     def get(self, prop):
-        return {cv2.CAP_PROP_FRAME_HEIGHT: HEIGHT, cv2.CAP_PROP_FRAME_WIDTH: WIDTH}.get(prop, 0)
+        return {cv2.CAP_PROP_FRAME_HEIGHT: self.height, cv2.CAP_PROP_FRAME_WIDTH: self.width}.get(prop, 0)
 
     def release(self):
-        if self.lock.closed:
-            return
-        try:
-            if self.process is not None:
-                if self.process.poll() is None:
-                    self.process.terminate()
-                    try:
-                        self.process.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        self.process.kill()
-                        self.process.wait()
-                self.process.stdout.close()
-                self.process = None
-            try:
-                if self.original_controls:
-                    command("v4l2-ctl", "-d", self.sensor, f"--set-ctrl={self.original_controls}")
-            finally:
-                if self.original_format:
-                    try:
-                        command("media-ctl", "-d", self.media, "--set-v4l2", f"{self.pad}[{self.original_pad}]")
-                    finally:
-                        try:
-                            command("v4l2-ctl", "-d", self.device, f"--set-fmt-video={self.original_format}")
-                        finally:
-                            if self.enabled_link:
-                                command("media-ctl", "-d", self.media, "-l", f"{self.enabled_link}[0]")
-        finally:
-            self.lock.close()
+        atexit.unregister(self.release)
+        self.cleanup.close()
