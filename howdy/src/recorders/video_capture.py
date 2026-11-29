@@ -40,6 +40,9 @@ class VideoCapture:
 				print("\n\tsudo howdy config\n")
 			sys.exit(14)
 
+		self.recording_plugin = self.config.get("video", "recording_plugin", fallback="opencv")
+		self.exposure = self.config.getint("video", "exposure", fallback=-1)
+
 		# Create reader
 		# The internal video recorder
 		self.internal = None
@@ -50,7 +53,9 @@ class VideoCapture:
 		self._create_reader()
 
 		# Request a frame to wake the camera up
-		self.internal.grab()
+		grabbed = self.internal.grab()
+		if self.recording_plugin == "ipu3" and not grabbed:
+			self._read_failed()
 
 	def __del__(self):
 		"""
@@ -83,8 +88,7 @@ class VideoCapture:
 		# Don't remove ret, it doesn't work without it
 		ret, frame = self.internal.read()
 		if not ret:
-			print(_("Failed to read camera specified in the 'device_path' config option, aborting"))
-			sys.exit(14)
+			self._read_failed()
 
 		# Single channel frames come from grayscale or raw formats, see the
 		# pixel_format option. Deeper than 8 bits gets scaled down first.
@@ -104,6 +108,17 @@ class VideoCapture:
 			raise
 		return frame, gsframe
 
+	def _read_failed(self):
+		print(_("Failed to read camera specified in the 'device_path' config option, aborting"))
+		sys.exit(14)
+
+	def apply_exposure(self):
+		# Some cameras need manual exposure applied after several frames and
+		# reapplied thereafter. IPU3 sets the sensor control before streaming.
+		if self.exposure != -1 and self.recording_plugin != "ipu3":
+			self.internal.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)
+			self.internal.set(cv2.CAP_PROP_EXPOSURE, float(self.exposure))
+
 	def _scale_raw(self, frame):
 		"""
 		Scales a raw 10 to 16 bit grayscale frame down to 8 bits. The black
@@ -119,18 +134,24 @@ class VideoCapture:
 		"""
 		Sets up the video reader instance
 		"""
-		recording_plugin = self.config.get("video", "recording_plugin", fallback="opencv")
-
-		if recording_plugin == "ipu3":
+		if self.recording_plugin == "ipu3":
+			import subprocess
 			from recorders.ipu3_reader import IPU3Reader
-			import paths_factory
-			self.internal = IPU3Reader(self.config.get("video", "device_path"),
-			                           paths_factory.user_models_dir_path(),
-			                           self.config.getboolean("video", "ipu3_strobe", fallback=False))
-			self.fw, self.fh = 640, 480
+
+			try:
+				self.internal = IPU3Reader(self.config.get("video", "device_path"), self.config)
+			except FileNotFoundError as error:
+				print(_("IPU3 camera setup failed: {} (install media-ctl and v4l2-ctl from v4l-utils)").format(error),
+				      file=sys.stderr)
+				sys.exit(14)
+			except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+				print(_("IPU3 camera setup failed: {}").format(error), file=sys.stderr)
+				sys.exit(14)
+			self.fw = self.internal.get(cv2.CAP_PROP_FRAME_WIDTH)
+			self.fh = self.internal.get(cv2.CAP_PROP_FRAME_HEIGHT)
 			return
 
-		if recording_plugin == "ffmpeg":
+		if self.recording_plugin == "ffmpeg":
 			# Set the capture source for ffmpeg
 			from recorders.ffmpeg_reader import ffmpeg_reader
 			self.internal = ffmpeg_reader(
@@ -138,7 +159,7 @@ class VideoCapture:
 				self.config.get("video", "device_format", fallback="v4l2")
 			)
 
-		elif recording_plugin == "pyv4l2":
+		elif self.recording_plugin == "pyv4l2":
 			# Set the capture source for pyv4l2
 			from recorders.pyv4l2_reader import pyv4l2_reader
 			self.internal = pyv4l2_reader(
