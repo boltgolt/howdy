@@ -139,6 +139,34 @@ howdy [-U user] [-y] command [argument]
 | `test`    | Test the camera and recognition methods       |
 | `version` | Print the current version number              |
 
+### Intel IPU3 monochrome cameras
+
+Use the `ipu3` recording plugin when the Intel IPU3 CIO2 capture node exposes
+packed monochrome Y10 (`ip3y`). This plugin requires `media-ctl` and `v4l2-ctl`
+(from `v4l-utils` on Ubuntu) and kernel support for the camera. Set
+`device_path` to the camera's CIO2 video node, preferably using its persistent
+symlink under `/dev/v4l/by-path/`. The plugin follows the media graph to the
+connected sensor.
+
+For the Surface Laptop 1 OV7251, with kernel support for the sensor and its
+IR emitter, use these settings under `[video]` as a starting point.
+
+```ini
+device_path = /dev/v4l/by-path/pci-0000:00:14.3-video-index2
+recording_plugin = ipu3
+ipu3_strobe = true
+rotate = 5
+raw_black_level = 16
+```
+
+Omit the strobe option or leave it off if the driver lacks
+`strobe_output_enable`. Howdy can still capture monochrome frames. The stream
+uses the driver's negotiated size and frame rate. Set `frame_width`,
+`frame_height`, or a positive `device_fps` to request a different mode.
+`exposure` and `ipu3_gain` use V4L2 sensor control units and default to `-1`,
+which leaves the controls unset by Howdy. Run `sudo howdy test` to check
+orientation and illumination before enrolling.
+
 ## Contributing [![](https://img.shields.io/travis/boltgolt/howdy/dev.svg?label=dev%20build)](https://github.com/boltgolt/howdy/tree/dev) [![](https://img.shields.io/github/issues-raw/boltgolt/howdy/enhancement.svg?label=feature+requests&colorB=4c1)](https://github.com/boltgolt/howdy/issues?q=is%3Aissue+is%3Aopen+label%3Aenhancement)
 
 The easiest ways to contribute to Howdy is by starring the repository and opening GitHub issues for features you'd like to see. If you want to do more, you can also [buy me a coffee](https://www.buymeacoffee.com/boltgolt).
