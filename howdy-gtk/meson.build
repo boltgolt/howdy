@@ -3,11 +3,13 @@ project('howdy-gtk', license: 'MIT', version: '1.0.1', meson_version: '>= 0.61.0
 dlibdatadir = get_option('dlib_data_dir') != '' ? get_option('dlib_data_dir') : join_paths(get_option('prefix'), get_option('datadir'), 'dlib-data')
 confdir = get_option('config_dir') != '' ? get_option('config_dir') : join_paths(get_option('prefix'), get_option('sysconfdir'), 'howdy')
 usermodelsdir = get_option('user_models_dir') != '' ? get_option('user_models_dir') : join_paths(confdir, 'models')
+pythonpath = get_option('python_path')
 
 paths_dict = {
     'config_dir': confdir,
     'dlib_data_dir': dlibdatadir,
-    'user_models_dir': usermodelsdir
+    'user_models_dir': usermodelsdir,
+    'python_path': pythonpath
 }
 
 datadir = get_option('prefix') / get_option('datadir') / 'howdy-gtk'
