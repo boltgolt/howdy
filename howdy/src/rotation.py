@@ -26,6 +26,8 @@ def rotate_frame(frame, rotate, frame_number):
 		code = cv2.ROTATE_90_COUNTERCLOCKWISE
 	elif rotate == 4:
 		code = cv2.ROTATE_90_CLOCKWISE
+	elif rotate == 5:
+		code = cv2.ROTATE_180
 
 	if code is None:
 		return frame
