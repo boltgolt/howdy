@@ -13,6 +13,7 @@ timings = {
 import sys
 import os
 import json
+import signal
 import configparser
 import dlib
 import cv2
@@ -178,13 +179,18 @@ lock = thread.allocate_lock()
 lock.acquire()
 thread.start_new_thread(init_detector, (lock, ))
 
+# PAM terminates the comparison when password entry finishes first. Give
+# the IPU3 recorder a chance to stop streaming and restore the media graph.
+if config.get("video", "recording_plugin", fallback="opencv") == "ipu3":
+	def stop_capture(signum, _frame):
+		sys.exit(128 + signum)
+
+	signal.signal(signal.SIGTERM, stop_capture)
+
 # Start video capture on the IR camera
 timings["ic"] = time.monotonic()
 
 video_capture = VideoCapture(config)
-
-# Read exposure from config to use in the main loop
-exposure = config.getint("video", "exposure", fallback=-1)
 
 # Note the time it took to open the camera
 timings["ic"] = time.monotonic() - timings["ic"]
@@ -199,7 +205,7 @@ max_height = config.getfloat("video", "max_height", fallback=320.0)
 
 # Get the height of the image (which would be the width if screen is portrait oriented)
 height = video_capture.internal.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1
-if rotate >= 2:
+if rotate in (2, 3, 4):
 	height = video_capture.internal.get(cv2.CAP_PROP_FRAME_WIDTH) or 1
 # Calculate the amount the image has to shrink
 scaling_factor = (max_height / height) or 1
@@ -369,8 +375,4 @@ while True:
 			# End peacefully
 			exit(0)
 
-	if exposure != -1:
-		# For a strange reason on some cameras (e.g. Lenoxo X1E) setting manual exposure works only after a couple frames
-		# are captured and even after a delay it does not always work. Setting exposure at every frame is reliable though.
-		video_capture.internal.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)  # 1 = Manual
-		video_capture.internal.set(cv2.CAP_PROP_EXPOSURE, float(exposure))
+	video_capture.apply_exposure()
