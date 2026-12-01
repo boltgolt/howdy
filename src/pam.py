@@ -71,6 +71,14 @@ def doAuth(pamh):
 		syslog.closelog()
 		pamh.conversation(pamh.Message(pamh.PAM_ERROR_MSG, "Face detection image too dark"))
 		return pamh.PAM_AUTH_ERR
+
+	# Status 14 means the face matched but the expression challenge failed
+	elif status == 14:
+		pamh.conversation(pamh.Message(pamh.PAM_ERROR_MSG, "Expression challenge failed"))
+		syslog.syslog(syslog.LOG_INFO, "Failure, expression challenge failed")
+		syslog.closelog()
+		return pamh.PAM_AUTH_ERR
+
 	# Status 0 is a successful exit
 	elif status == 0:
 		# Show the success message if it isn't suppressed
