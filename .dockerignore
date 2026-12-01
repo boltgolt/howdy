@@ -1,0 +1,10 @@
+.git
+.github
+**/__pycache__
+**/*.pyc
+.pytest_cache
+src/models
+src/snapshots
+archlinux
+fedora
+opensuse
