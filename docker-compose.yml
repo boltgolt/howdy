@@ -1,0 +1,26 @@
+services:
+  # 얼굴+표정 인증 데모 (웹캠 필요 → Linux 호스트에서만)
+  demo:
+    build: .
+    image: howdy-challenge:dev
+    devices:
+      - /dev/video0:/dev/video0
+    volumes:
+      - howdy-models:/lib/security/howdy/models   # 등록한 얼굴 유지
+    stdin_open: true
+    tty: true
+
+  # 단위 테스트 (웹캠 필요 없음 → Mac/Windows/WSL에서도 OK)
+  test:
+    build: .
+    image: howdy-challenge:dev
+    user: root
+    working_dir: /workspace
+    environment:
+      - PYTHONPATH=/workspace/src
+    volumes:
+      - ./:/workspace
+    command: ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"]
+
+volumes:
+  howdy-models:
