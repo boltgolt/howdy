@@ -1,3 +1,102 @@
+# Howdy + 랜덤 표정 챌린지 (오픈소스기초 팀 프로젝트)
+
+> 이 저장소는 [boltgolt/howdy](https://github.com/boltgolt/howdy) v2.6.1(MIT)을 포크해 확장한 것이다.
+> 원본 Howdy README는 [아래](#원본-howdy-readme)에 그대로 유지한다.
+
+## 소개
+
+Howdy는 Linux에서 얼굴 인식으로 `sudo` 등의 인증을 통과시키는 PAM 모듈이다.
+원본은 얼굴만 일치하면 통과하므로 **출력한 사진이나 휴대폰 화면 속 사진·영상으로도 뚫릴 수 있다.**
+
+이 프로젝트는 얼굴 인식이 성공한 뒤 **랜덤 표정 챌린지**를 추가한다.
+
+1. 기존 Howdy 얼굴 인식 (dlib 얼굴 인코딩 비교)
+2. 일치하면 4가지 표정(왼쪽 윙크 / 오른쪽 윙크 / 입 벌리기 / 미소) 중 랜덤 2개를 요구
+3. 제한 시간 안에 요구한 표정을 모두 하면 인증 성공, 아니면 실패 (비밀번호 입력으로 넘어감)
+
+표정 인식은 dlib 68점 얼굴 랜드마크 모델을 사용한다.
+
+## 실행 방법 (Docker)
+
+자세한 내용은 [docs/setup.md](docs/setup.md) 참고.
+
+```bash
+git clone https://github.com/nexen1020-lgtm/open_source.git
+cd open_source
+git checkout dev
+```
+
+테스트 (웹캠 필요 없음, 모든 OS):
+```bash
+docker compose run --rm test
+```
+
+데모 (웹캠 필요, Linux 호스트):
+```bash
+docker compose run --rm demo
+```
+컨테이너 안에서 (`demo` 사용자, 비밀번호 `demo`):
+```bash
+sudo howdy add     # 얼굴 등록
+sudo ls            # 얼굴 + 표정 챌린지로 인증
+```
+
+## 설정: `[challenge]`
+
+`/lib/security/howdy/config.ini` (저장소의 `src/config.ini`). 컨테이너 안에서는 `sudo howdy config` 로 편집한다.
+
+```ini
+[challenge]
+enabled = false
+count = 2
+timeout = 5.0
+hold_frames = 3
+```
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `enabled` | `false` | `true` 일 때만 표정 챌린지를 실행한다. `false` 이면 원본 Howdy와 동일하게 동작한다 |
+| `count` | `2` | 요구할 표정 개수 (1 이상) |
+| `timeout` | `5.0` | 표정 하나당 제한 시간(초, 0보다 커야 함) |
+| `hold_frames` | `3` | 표정을 연속으로 유지해야 하는 프레임 수 (1 이상) |
+
+- `[challenge]` 섹션이나 키가 없으면 위 기본값을 쓴다 (기존 config.ini도 그대로 동작).
+- `enabled = true` 인데 챌린지 모듈을 불러올 수 없거나 실행 중 오류가 나면 **실패로 처리**한다 (fail closed).
+
+## 종료 코드 14
+
+`compare.py` 는 결과를 종료 코드로 `pam.py` 에 알린다. 원본 코드(0, 10~13)에 **14** 를 추가했다.
+
+| 코드 | 의미 | PAM 결과 |
+|---|---|---|
+| 0 | 얼굴 일치 (+ 챌린지 통과 또는 비활성) | `PAM_SUCCESS` |
+| 10 | 얼굴 모델 없음 | `PAM_USER_UNKNOWN` |
+| 11 | 얼굴 인식 시간 초과 | `PAM_AUTH_ERR` |
+| 12 | 중단 | `PAM_AUTH_ERR` |
+| 13 | 영상이 너무 어두움 | `PAM_AUTH_ERR` |
+| **14** | **얼굴은 일치했지만 표정 챌린지 실패** | **`PAM_AUTH_ERR`** ("Expression challenge failed") |
+| 그 외 | 알 수 없는 오류 | `PAM_SYSTEM_ERR` |
+
+코드 분석 내용은 [docs/code-analysis.md](docs/code-analysis.md) 참고.
+
+## 제한사항
+
+- **웹캠 데모는 Linux 호스트에서만** 동작한다. Mac / Windows Docker Desktop은 컨테이너에 웹캠을 넘길 수 없어 테스트만 가능하다. (WSL2는 usbipd-win으로 연결하는 방법을 [docs/setup.md](docs/setup.md)에 정리 중)
+- **호스트 로그인은 바뀌지 않는다.** PAM 설정은 컨테이너 안의 `sudo` 에만 적용된다.
+- 기본 녹화 플러그인 `opencv` 만 지원한다 (`ffmpeg`, `pyv4l2` 는 지원하지 않음).
+- 표정 챌린지는 사진 공격을 어렵게 할 뿐, 비밀번호만큼 안전하지 않다. 원본 Howdy의 보안 경고가 그대로 적용된다.
+- 68점 랜드마크 모델은 상업적 이용이 제한된다 ([NOTICE](NOTICE) 참고).
+- 공격 테스트 계획과 결과: [docs/attack-test-plan.md](docs/attack-test-plan.md)
+
+## 라이선스
+
+- 원본 Howdy 및 이 저장소의 코드: MIT License ([LICENSE](LICENSE), Copyright (c) 2018 boltgolt)
+- 제3자 구성요소(dlib, dlib 모델 등): [NOTICE](NOTICE)
+
+---
+
+# 원본 Howdy README
+
 ![](https://boltgolt.nl/howdy/banner.png)
 
 <p align="center">
