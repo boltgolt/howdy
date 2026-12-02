@@ -18,7 +18,7 @@ git checkout dev
 docker compose run --rm test
 ```
 - 처음 한 번은 이미지 빌드 때문에 몇 분 걸림. 이후엔 캐시돼서 빠름
-- `6 passed` 가 나오면 성공
+- `failed` 없이 `N passed` 만 나오면 성공 (테스트 수는 기능이 추가되면서 늘어남)
 
 ## 3. 데모 실행 (Ubuntu 노트북, 웹캠 필요)
 ```bash

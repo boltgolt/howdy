@@ -18,6 +18,7 @@ import dlib
 import cv2
 import datetime
 import snapshot
+import challenge_gate
 import numpy as np
 import _thread as thread
 from recorders.video_capture import VideoCapture
@@ -115,6 +116,8 @@ video_certainty = config.getfloat("video", "certainty", fallback=3.5) / 10
 end_report = config.getboolean("debug", "end_report", fallback=False)
 capture_failed = config.getboolean("snapshots", "capture_failed", fallback=False)
 capture_successful = config.getboolean("snapshots", "capture_successful", fallback=False)
+# Expression challenge settings, defaults are used if [challenge] is missing
+challenge_settings = challenge_gate.read_settings(config)
 
 # Save the time needed to start the script
 timings["in"] = time.time() - timings["st"]
@@ -277,6 +280,13 @@ while True:
 				print("Certainty of winning frame: %.3f" % (match * 10, ))
 
 				print("Winning model: %d (\"%s\")" % (match_index, models[match_index]["label"]))
+
+			# Run the expression challenge if enabled, before counting this as a success
+			if not challenge_gate.passed(challenge_settings, video_capture.internal):
+				if capture_failed:
+					make_snapshot("FAILED")
+
+				sys.exit(challenge_gate.EXIT_CHALLENGE_FAILED)
 
 			# Make snapshot if enabled
 			if capture_successful:
