@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # = docker compose build test
+      # (같은 Dockerfile, 같은 이미지 태그) + GitHub Actions 레이어 캐시.
+      # docker compose build는 gha 캐시를 직접 못 쓰므로 build-push-action으로 빌드하고 load 한다.
+      - name: Build test image (docker compose build test)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          tags: howdy-challenge:dev
+          load: true
+          cache-from: type=gha,scope=howdy-test
+          cache-to: type=gha,scope=howdy-test,mode=max
+
+      # 위에서 load한 howdy-challenge:dev 이미지를 그대로 사용 (다시 빌드하지 않음)
+      - name: Run tests (docker compose run --rm test)
+        run: docker compose run --rm test
