@@ -1,0 +1,71 @@
+name: Docker Release
+
+# v1.0.0 처럼 v 로 시작하는 태그를 push하면:
+#   이미지 빌드 → 테스트 → (통과하면) GHCR에 push
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write   # GHCR에 이미지를 올리려면 필요
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # GHCR 이미지 이름은 소문자만 가능
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/howdy-challenge" >> "$GITHUB_ENV"
+
+      # 1) 테스트용 이미지 빌드 (docker-compose.yml 의 image 이름과 같아야 함)
+      - name: Build image for tests
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          tags: howdy-challenge:dev
+          load: true
+          cache-from: type=gha,scope=howdy-release
+          cache-to: type=gha,scope=howdy-release,mode=max
+
+      # 2) 테스트 (실패하면 여기서 멈춰서 push 단계로 가지 않음)
+      - name: Run tests (docker compose run --rm test)
+        run: docker compose run --rm test
+
+      # 3) 태그 이름 → 이미지 태그 (v1.0.0 → 1.0.0, 1.0, latest)
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 4) 같은 캐시로 다시 빌드하면서 push (1번에서 만든 레이어를 재사용해서 빠름)
+      - name: Push to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=howdy-release
