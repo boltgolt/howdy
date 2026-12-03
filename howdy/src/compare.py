@@ -41,9 +41,7 @@ def exit(code=None):
 		sys.exit(code)
 
 
-# Interrupt Ctrl+C by aborting the authentication: raising SystemExit
-# here would exit 0, which the PAM module reads as a successful
-# authentication. Exit with the ABORT status code instead.
+# Abort authentication cleanly on Ctrl+C
 def handle_sigint(signum, frame):
 	exit(12)
 
