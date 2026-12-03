@@ -19,6 +19,7 @@ import cv2
 from datetime import timezone, datetime
 import atexit
 import subprocess
+import signal
 import snapshot
 import numpy as np
 import _thread as thread
@@ -38,6 +39,13 @@ def exit(code=None):
 	# Exit compare
 	if code is not None:
 		sys.exit(code)
+
+
+# Abort authentication cleanly on Ctrl+C
+def handle_sigint(signum, frame):
+	exit(12)
+
+signal.signal(signal.SIGINT, handle_sigint)
 
 
 def init_detector(lock):
