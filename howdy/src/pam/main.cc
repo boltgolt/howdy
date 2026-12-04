@@ -48,10 +48,11 @@ const auto MAX_RETRIES = 5;
  * Inspect the status code returned by the compare process
  * @param  pamh          The handle to interface directly with PAM
  * @param  status        The status code
+ * @param  config        INI configuration
  * @param  conv_function The PAM conversation function
  * @return               A PAM return code
  */
-auto howdy_error(pam_handle_t *pamh, int status,
+auto howdy_error(pam_handle_t *pamh, int status, const INIReader &config,
                  const std::function<int(int, const char *)> &conv_function)
     -> int {
   // If the process has exited
@@ -64,7 +65,9 @@ auto howdy_error(pam_handle_t *pamh, int status,
       pam_syslog(pamh, LOG_NOTICE, "Failure, no face model known");
       break;
     case CompareError::TIMEOUT_REACHED:
-      conv_function(PAM_ERROR_MSG, S("Failure, timeout reached"));
+      if (config.GetBoolean("core", "timeout_notice", true)) {
+        conv_function(PAM_ERROR_MSG, S("Failure, timeout reached"));
+      }
       pam_syslog(pamh, LOG_ERR, "Failure, timeout reached");
       break;
     case CompareError::ABORT:
@@ -112,7 +115,7 @@ auto howdy_status(pam_handle_t *pamh, char *username, int status,
                   const std::function<int(int, const char *)> &conv_function)
     -> int {
   if (status != EXIT_SUCCESS) {
-    return howdy_error(pamh, status, conv_function);
+    return howdy_error(pamh, status, config, conv_function);
   }
 
   if (!config.GetBoolean("core", "no_confirmation", false)) {
