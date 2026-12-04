@@ -203,7 +203,7 @@ auto check_enabled(pam_handle_t *pamh, const INIReader &config,
  * The main function, runs the identification and authentication
  * @param  pamh     The handle to interface directly with PAM
  * @param  flags    Flags passed on to us by PAM, XORed
- * @param  argc     Amount of rules in the PAM config (disregarded)
+ * @param  argc     Amount of options in the PAM config
  * @param  argv     Options defined in the PAM config
  * @param  ask_auth_tok True if we should ask for a password too
  * @return          Returns a PAM return code
@@ -238,6 +238,23 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
 
   Workaround workaround =
       get_workaround(config.GetString("core", "workaround", "off"));
+
+  // A workaround= module option overrides the config for this PAM service
+  const std::string workaround_opt = "workaround=";
+  for (int i = 0; i < argc; i++) {
+    const std::string arg(argv[i]);
+    if (arg.rfind(workaround_opt, 0) != 0) {
+      continue;
+    }
+
+    const std::string value = arg.substr(workaround_opt.size());
+    if (value == "off" || value == "input" || value == "native") {
+      workaround = get_workaround(value);
+    } else {
+      pam_syslog(pamh, LOG_WARNING, "Ignoring unknown workaround option: %s",
+                 value.c_str());
+    }
+  }
 
   // Will contain PAM conversation structure
   struct pam_conv *conv = nullptr;
