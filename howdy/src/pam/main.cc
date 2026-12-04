@@ -200,6 +200,45 @@ auto check_enabled(pam_handle_t *pamh, const INIReader &config,
 }
 
 /**
+ * Get the workaround to use for this PAM service. A workaround= module option
+ * overrides the value in the config file.
+ * @param  pamh   The handle to interface directly with PAM
+ * @param  config INI configuration
+ * @param  argc   Amount of options in the PAM config
+ * @param  argv   Options defined in the PAM config
+ * @return        The workaround to use
+ */
+auto get_service_workaround(pam_handle_t *pamh, const INIReader &config,
+                            int argc, const char **argv) -> Workaround {
+  const std::string config_workaround =
+      config.GetString("core", "workaround", "off");
+  auto parsed_workaround = get_workaround(config_workaround);
+  if (!parsed_workaround) {
+    pam_syslog(pamh, LOG_WARNING, "Unknown workaround in config: %s",
+               config_workaround.c_str());
+  }
+  Workaround workaround = parsed_workaround.value_or(Workaround::Off);
+
+  const std::string workaround_opt = "workaround=";
+  for (int i = 0; i < argc; i++) {
+    const std::string arg(argv[i]);
+    if (arg.rfind(workaround_opt, 0) != 0) {
+      continue;
+    }
+
+    const std::string value = arg.substr(workaround_opt.size());
+    if (auto parsed = get_workaround(value)) {
+      workaround = *parsed;
+    } else {
+      pam_syslog(pamh, LOG_WARNING, "Ignoring unknown workaround option: %s",
+                 value.c_str());
+    }
+  }
+
+  return workaround;
+}
+
+/**
  * The main function, runs the identification and authentication
  * @param  pamh     The handle to interface directly with PAM
  * @param  flags    Flags passed on to us by PAM, XORed
@@ -236,25 +275,7 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
     return pam_res;
   }
 
-  Workaround workaround =
-      get_workaround(config.GetString("core", "workaround", "off"));
-
-  // A workaround= module option overrides the config for this PAM service
-  const std::string workaround_opt = "workaround=";
-  for (int i = 0; i < argc; i++) {
-    const std::string arg(argv[i]);
-    if (arg.rfind(workaround_opt, 0) != 0) {
-      continue;
-    }
-
-    const std::string value = arg.substr(workaround_opt.size());
-    if (value == "off" || value == "input" || value == "native") {
-      workaround = get_workaround(value);
-    } else {
-      pam_syslog(pamh, LOG_WARNING, "Ignoring unknown workaround option: %s",
-                 value.c_str());
-    }
-  }
+  Workaround workaround = get_service_workaround(pamh, config, argc, argv);
 
   // Will contain PAM conversation structure
   struct pam_conv *conv = nullptr;

@@ -2,6 +2,8 @@
 #define MAIN_H_
 
 #include <cstring>
+#include <map>
+#include <optional>
 #include <string>
 #include <unistd.h>
 #include <cstdint>
@@ -19,16 +21,20 @@ enum CompareError : std::uint8_t {
   RUBBERSTAMP = 15
 };
 
-inline auto get_workaround(const std::string &workaround) -> Workaround {
-  if (workaround == "input") {
-    return Workaround::Input;
+inline const std::map<std::string, Workaround> workaround_keys = {
+    {"off", Workaround::Off},
+    {"input", Workaround::Input},
+    {"native", Workaround::Native},
+};
+
+inline auto get_workaround(const std::string &workaround)
+    -> std::optional<Workaround> {
+  auto entry = workaround_keys.find(workaround);
+  if (entry == workaround_keys.end()) {
+    return std::nullopt;
   }
 
-  if (workaround == "native") {
-    return Workaround::Native;
-  }
-
-  return Workaround::Off;
+  return entry->second;
 }
 
 /**
