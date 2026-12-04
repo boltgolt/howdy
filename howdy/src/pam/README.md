@@ -33,3 +33,9 @@ Add the following line to your PAM configuration (/etc/pam.d/your-service):
 ``` pam
 auth  sufficient  pam_howdy.so
 ```
+
+The `workaround` option from the config file can be overridden for a single service:
+
+``` pam
+auth  sufficient  pam_howdy.so  workaround=native
+```
