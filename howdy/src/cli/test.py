@@ -27,7 +27,7 @@ if not os.path.isfile(paths_factory.shape_predictor_5_face_landmarks_path()):
 config = configparser.ConfigParser()
 config.read(paths_factory.config_file_path())
 
-if config.get("video", "recording_plugin", fallback="opencv") != "opencv":
+if config.get("video", "recording_plugin", fallback="opencv") not in ("opencv", "ipu3"):
 	print(_("Howdy has been configured to use a recorder which doesn't support the test command yet, aborting"))
 	sys.exit(12)
 
@@ -35,7 +35,6 @@ video_capture = VideoCapture(config)
 
 # Read config values to use in the main loop
 video_certainty = config.getfloat("video", "certainty", fallback=3.5) / 10
-exposure = config.getint("video", "exposure", fallback=-1)
 dark_threshold = config.getfloat("video", "dark_threshold", fallback=60)
 
 # Let the user know what's up
@@ -87,7 +86,7 @@ except FileNotFoundError:
 
 # Only the fixed rotations are shown, the alternating ones would flicker
 rotate = config.getint("video", "rotate", fallback=0)
-if rotate not in (3, 4):
+if rotate not in (3, 4, 5):
 	rotate = 0
 
 clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
@@ -259,14 +258,7 @@ try:
 		if slow_mode:
 			time.sleep(max([.5 - frame_time, 0.0]))
 
-		if exposure != -1:
-			# For a strange reason on some cameras (e.g. Lenoxo X1E)
-			# setting manual exposure works only after a couple frames
-			# are captured and even after a delay it does not
-			# always work. Setting exposure at every frame is
-			# reliable though.
-			video_capture.internal.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)  # 1 = Manual
-			video_capture.internal.set(cv2.CAP_PROP_EXPOSURE, float(exposure))
+		video_capture.apply_exposure()
 
 # On ctrl+C
 except KeyboardInterrupt:

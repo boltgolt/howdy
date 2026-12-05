@@ -139,6 +139,48 @@ howdy [-U user] [-y] command [argument]
 | `test`    | Test the camera and recognition methods       |
 | `version` | Print the current version number              |
 
+### Intel IPU3 monochrome cameras
+
+Use the `ipu3` recording plugin when the Intel IPU3 CIO2 capture node exposes
+packed monochrome Y10 (`ip3y`). This plugin requires `media-ctl` and `v4l2-ctl`
+(from `v4l-utils` on Ubuntu) and kernel support for the camera. Set
+`device_path` to the camera's CIO2 video node, preferably using its persistent
+symlink under `/dev/v4l/by-path/`. The plugin follows the media graph to the
+connected sensor.
+
+The Surface Laptop 1 OV7251 has been tested with Ubuntu 24.04 and the
+linux-surface kernel. Use these settings under `[video]` as a starting point.
+
+```ini
+device_path = /dev/v4l/by-path/pci-0000:00:14.3-video-index2
+recording_plugin = ipu3
+force_emitter = true
+rotate = 5
+raw_black_level = 16
+```
+
+Start with `rotate = 0` on other hardware. Use `rotate = 5` if the preview is
+upside down, as it is on the tested Surface Laptop 1. Set `force_emitter = true`
+when the driver exposes the `strobe_output_enable` control. With the default
+`false`, Howdy leaves that control alone and can still capture frames.
+
+The default `frame_width` and `frame_height` of `-1` use the active sensor
+size. Set a width, height, or positive `device_fps` to request a different mode.
+`exposure` and `analogue_gain` use the sensor's V4L2 control units. Their
+default of `-1` leaves the corresponding settings to the driver.
+
+To test another camera:
+
+1. Use `media-ctl -d /dev/mediaN -p` to find the sensor and its linked CIO2 video
+   node. The sensor must expose the monochrome `Y10_1X10` media bus format.
+2. Use `v4l2-ctl -d /dev/videoN --list-formats` on that node to check for `ip3y`.
+   Set `device_path` and `recording_plugin = ipu3` in Howdy's configuration.
+3. Run `sudo howdy test` to check that the preview opens and shows an upright
+   image. Close it and open it again to check that the camera was released.
+4. When reporting results, include the device model, kernel version, sensor
+   name, reported format and any error message. Face images and enrollment
+   files are unnecessary.
+
 ## Contributing [![](https://img.shields.io/travis/boltgolt/howdy/dev.svg?label=dev%20build)](https://github.com/boltgolt/howdy/tree/dev) [![](https://img.shields.io/github/issues-raw/boltgolt/howdy/enhancement.svg?label=feature+requests&colorB=4c1)](https://github.com/boltgolt/howdy/issues?q=is%3Aissue+is%3Aopen+label%3Aenhancement)
 
 The easiest ways to contribute to Howdy is by starring the repository and opening GitHub issues for features you'd like to see. If you want to do more, you can also [buy me a coffee](https://www.buymeacoffee.com/boltgolt).
