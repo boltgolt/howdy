@@ -86,6 +86,7 @@ To install them on Debian/Ubuntu for example:
 
 ```
 sudo apt-get update && sudo apt-get install -y \
+meson ninja-build \
 python3 python3-pip python3-setuptools python3-wheel \
 cmake make build-essential \
 libpam0g-dev libinih-dev libevdev-dev python3-opencv \
