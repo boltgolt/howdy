@@ -113,8 +113,9 @@ class VideoCapture:
 		sys.exit(14)
 
 	def apply_exposure(self):
-		# Some cameras need manual exposure applied after several frames and
-		# reapplied thereafter. IPU3 sets the sensor control before streaming.
+		# Some cameras only accept manual exposure after streaming starts.
+		# Reapply it on each frame for devices that take a few frames to respond.
+		# IPU3 sets exposure on the sensor before streaming starts.
 		if self.exposure != -1 and self.recording_plugin != "ipu3":
 			self.internal.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)
 			self.internal.set(cv2.CAP_PROP_EXPOSURE, float(self.exposure))
@@ -135,23 +136,17 @@ class VideoCapture:
 		Sets up the video reader instance
 		"""
 		if self.recording_plugin == "ipu3":
-			import subprocess
 			from recorders.ipu3_reader import IPU3Reader
 
 			try:
 				self.internal = IPU3Reader(self.config.get("video", "device_path"), self.config)
-			except FileNotFoundError as error:
-				print(_("IPU3 camera setup failed: {} (install media-ctl and v4l2-ctl from v4l-utils)").format(error),
-				      file=sys.stderr)
-				sys.exit(14)
-			except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+			except (OSError, RuntimeError, ValueError) as error:
 				print(_("IPU3 camera setup failed: {}").format(error), file=sys.stderr)
 				sys.exit(14)
 			self.fw = self.internal.get(cv2.CAP_PROP_FRAME_WIDTH)
 			self.fh = self.internal.get(cv2.CAP_PROP_FRAME_HEIGHT)
-			return
 
-		if self.recording_plugin == "ffmpeg":
+		elif self.recording_plugin == "ffmpeg":
 			# Set the capture source for ffmpeg
 			from recorders.ffmpeg_reader import ffmpeg_reader
 			self.internal = ffmpeg_reader(
@@ -180,6 +175,11 @@ class VideoCapture:
 			if self.fps != 0:
 				self.internal.set(cv2.CAP_PROP_FPS, self.fps)
 
+		# IPU3 negotiates its own format on the sensor and capture nodes.
+		if self.recording_plugin != "ipu3":
+			self._set_capture_properties()
+
+	def _set_capture_properties(self):
 		# Force MJPEG decoding if true
 		if self.config.getboolean("video", "force_mjpeg", fallback=False):
 			# Set a magic number, will enable MJPEG but is badly documentated

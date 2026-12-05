@@ -6,14 +6,14 @@ import unittest
 from configparser import ConfigParser
 from contextlib import ExitStack
 from pathlib import Path
-from select import poll, POLLIN
+from select import poll, POLLIN, select
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
 import cv2
 import numpy as np
 
-from recorders.ipu3_reader import frame_layout, IPU3Reader, unpack_frame
+from recorders.ipu3_reader import force_emitter, frame_layout, IPU3Camera, IPU3Reader, unpack_frame
 from recorders.video_capture import VideoCapture
 from rotation import rotate_frame
 
@@ -73,15 +73,14 @@ class IPU3ReaderTest(unittest.TestCase):
         self.assertFalse(reader.grab())
 
     def test_frame_read_timeout_closes_stream(self):
-        reader = self.reader_for_process("import time; time.sleep(10)")
+        reader = self.reader_for_process("import sys; sys.stdin.buffer.read(1)")
         start = time.monotonic()
         self.assertFalse(reader.grab())
         self.assertLess(time.monotonic() - start, 2)
         self.assertIsNone(reader.process)
 
     def test_preserves_camera_controls_by_default(self):
-        reader = IPU3Reader.__new__(IPU3Reader)
-        reader.use_strobe = False
+        reader = IPU3Camera.__new__(IPU3Camera)
         config = ConfigParser()
         config["video"] = {}
         with patch("recorders.ipu3_reader.command") as command:
@@ -89,7 +88,7 @@ class IPU3ReaderTest(unittest.TestCase):
             command.assert_not_called()
 
     def test_follows_the_enabled_sensor_link(self):
-        reader = IPU3Reader.__new__(IPU3Reader)
+        reader = IPU3Camera.__new__(IPU3Camera)
         reader.media = "/dev/media2"
         topology = """
 - entity 32: ipu3-csi2 3 (2 pads, 3 links)
@@ -103,13 +102,86 @@ class IPU3ReaderTest(unittest.TestCase):
             self.assertEqual(reader._find_source("ipu3-csi2 3"), ("mono sensor 3-0030", "1", "ENABLED"))
 
     def test_strobe_requires_driver_support(self):
-        reader = IPU3Reader.__new__(IPU3Reader)
-        reader.use_strobe = True
+        reader = IPU3Camera.__new__(IPU3Camera)
         config = ConfigParser()
-        config["video"] = {}
+        config["video"] = {"force_emitter": "true"}
         with patch("recorders.ipu3_reader.command", return_value=""):
             with self.assertRaisesRegex(RuntimeError, "strobe_output_enable"):
                 reader._requested_controls(config, "/dev/v4l-subdev6", False)
+
+    def test_recognizes_earlier_rfc_option_names(self):
+        camera = IPU3Camera.__new__(IPU3Camera)
+        config = ConfigParser()
+        config["video"] = {"ipu3_strobe": "true", "ipu3_gain": "41"}
+        self.assertTrue(force_emitter(config))
+        config["video"]["force_emitter"] = "false"
+        self.assertFalse(force_emitter(config))
+        output = ["analogue_gain 0x009e0903 (int)", "analogue_gain: 16"] * 2
+        with patch("recorders.ipu3_reader.command", side_effect=output):
+            self.assertEqual(camera._requested_controls(config, "/dev/v4l-subdev6", False)[0],
+                             {"analogue_gain": 41})
+            config["video"]["analogue_gain"] = "23"
+            self.assertEqual(camera._requested_controls(config, "/dev/v4l-subdev6", False)[0],
+                             {"analogue_gain": 23})
+
+    def test_restores_camera_after_reader_is_killed(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            # A capture process that never writes a frame forces recovery to
+            # depend on the control pipe, even when there is no broken stdout.
+            capture = root / "v4l2-ctl"
+            capture.write_text('#!/bin/sh\nprintf "%s\\n" "$$" > "$HOWDY_TEST_STREAM"\nexec sleep 30\n')
+            capture.chmod(0o755)
+            script = root / "camera.py"
+            script.write_text("""\
+import signal
+import sys
+from configparser import ConfigParser
+from pathlib import Path
+from unittest.mock import patch
+from recorders import ipu3_reader
+
+class Camera:
+    def __init__(self, device, config, cleanup):
+        self.device = device
+        self.width, self.height, self.stride, self.length = 2, 1, 32, 32
+        state = Path(device)
+        state.write_text("streaming")
+        cleanup.callback(state.write_text, "restored")
+
+if sys.argv[1] == "reader":
+    config = ConfigParser()
+    config["video"] = {}
+    with patch.object(ipu3_reader, "__file__", __file__):
+        reader = ipu3_reader.IPU3Reader(sys.argv[2], config)
+    print("ready", flush=True)
+    signal.pause()
+else:
+    with patch.object(ipu3_reader, "IPU3Camera", Camera):
+        ipu3_reader.run_camera(sys.argv[1])
+""")
+            stream = root / "stream"
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "HOWDY_TEST_STREAM": str(stream)}
+            state = root / "state"
+            with subprocess.Popen([sys.executable, str(script), "reader", str(state)],
+                                  stdout=subprocess.PIPE, text=True, env=env) as client:
+                try:
+                    self.assertTrue(select([client.stdout], [], [], 8)[0])
+                    self.assertEqual(client.stdout.readline(), "ready\n")
+                    self.assertEqual(state.read_text(), "streaming")
+                    deadline = time.monotonic() + 4
+                    while (not stream.exists() or not stream.stat().st_size) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    stream_pid = int(stream.read_text())
+                finally:
+                    client.kill()
+                    client.wait(timeout=4)
+                deadline = time.monotonic() + 4
+                while state.read_text() != "restored" and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(state.read_text(), "restored")
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(stream_pid, 0)
 
     def test_opencv_manual_exposure_is_still_applied(self):
         config = ConfigParser()
@@ -120,7 +192,7 @@ class IPU3ReaderTest(unittest.TestCase):
             camera.return_value.set.assert_any_call(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)
             camera.return_value.set.assert_any_call(cv2.CAP_PROP_EXPOSURE, -5.0)
 
-    def test_captures_with_the_negotiated_profile_on_another_media_graph(self):
+    def test_uses_the_negotiated_profile_on_another_media_graph(self):
         self.check_configured_camera(fail_exposure=False)
 
     def test_restores_camera_after_a_partial_configuration_failure(self):
@@ -188,35 +260,20 @@ class IPU3ReaderTest(unittest.TestCase):
                 return responses[args]
 
             mock_command.side_effect = run_command
-            samples = np.arange(106, dtype=np.uint16).reshape(2, 53) * 9
-            payload = pack_rows(samples, 104) + bytes(16)
-            popen = subprocess.Popen
-
-            def start_stream(args, **kwargs):
-                self.assertEqual(args, [*video, "--stream-mmap=4", "--stream-poll", "--stream-to=-"])
-                program = f"import os; os.write(1, bytes.fromhex({payload.hex()!r}))"
-                return popen([sys.executable, "-c", program], **kwargs)
-
             def device_path(value):
                 return root if value == "/dev" else Path(value)
 
             with patch("recorders.ipu3_reader.Path", side_effect=device_path), \
-                 patch("recorders.ipu3_reader.command", mock_command), \
-                 patch("recorders.ipu3_reader.subprocess.Popen", side_effect=start_stream) as stream:
+                 patch("recorders.ipu3_reader.command", mock_command):
                 if fail_exposure:
-                    with self.assertRaisesRegex(RuntimeError, "could not set exposure"):
-                        IPU3Reader(device, config)
-                    stream.assert_not_called()
+                    with self.assertRaises(subprocess.CalledProcessError), ExitStack() as cleanup:
+                        IPU3Camera(device, config, cleanup)
                 else:
-                    reader = IPU3Reader(device, config)
-                    try:
-                        ok, frame = reader.read()
-                    finally:
-                        reader.release()
+                    with ExitStack() as cleanup:
+                        camera = IPU3Camera(device, config, cleanup)
+                        self.assertEqual((camera.width, camera.height, camera.stride, camera.length),
+                                         (53, 2, 104, 224))
 
-            if not fail_exposure:
-                self.assertTrue(ok)
-                np.testing.assert_array_equal(frame, samples)
             self.assertEqual(mock_command.call_args_list[-len(restore):], [call(*command) for command in restore])
 
     def reader_for_process(self, program):
@@ -224,11 +281,10 @@ class IPU3ReaderTest(unittest.TestCase):
         reader.width, reader.height, reader.stride, reader.length = 2, 1, 32, 32
         reader.frame_timeout = 0.5
         reader.use_strobe = False
-        reader.cleanup = ExitStack()
         reader.process = subprocess.Popen(
-            [sys.executable, "-c", program], stdout=subprocess.PIPE, bufsize=0,
+            [sys.executable, "-c", program], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, bufsize=0,
         )
-        reader.cleanup.callback(reader._stop_stream)
         self.addCleanup(reader.release)
         reader.poller = poll()
         reader.poller.register(reader.process.stdout, POLLIN)

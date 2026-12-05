@@ -148,24 +148,38 @@ packed monochrome Y10 (`ip3y`). This plugin requires `media-ctl` and `v4l2-ctl`
 symlink under `/dev/v4l/by-path/`. The plugin follows the media graph to the
 connected sensor.
 
-For the Surface Laptop 1 OV7251, with kernel support for the sensor and its
-IR emitter, use these settings under `[video]` as a starting point.
+The Surface Laptop 1 OV7251 has been tested with Ubuntu 24.04 and the
+linux-surface kernel. Use these settings under `[video]` as a starting point.
 
 ```ini
 device_path = /dev/v4l/by-path/pci-0000:00:14.3-video-index2
 recording_plugin = ipu3
-ipu3_strobe = true
+force_emitter = true
 rotate = 5
 raw_black_level = 16
 ```
 
-Omit the strobe option or leave it off if the driver lacks
-`strobe_output_enable`. Howdy can still capture monochrome frames. The stream
-uses the driver's negotiated size and frame rate. Set `frame_width`,
-`frame_height`, or a positive `device_fps` to request a different mode.
-`exposure` and `ipu3_gain` use V4L2 sensor control units and default to `-1`,
-which leaves the controls unset by Howdy. Run `sudo howdy test` to check
-orientation and illumination before enrolling.
+Start with `rotate = 0` on other hardware. Use `rotate = 5` if the preview is
+upside down, as it is on the tested Surface Laptop 1. Set `force_emitter = true`
+when the driver exposes the `strobe_output_enable` control. With the default
+`false`, Howdy leaves that control alone and can still capture frames.
+
+The default `frame_width` and `frame_height` of `-1` use the active sensor
+size. Set a width, height, or positive `device_fps` to request a different mode.
+`exposure` and `analogue_gain` use the sensor's V4L2 control units. Their
+default of `-1` leaves the corresponding settings to the driver.
+
+To test another camera:
+
+1. Use `media-ctl -d /dev/mediaN -p` to find the sensor and its linked CIO2 video
+   node. The sensor must expose the monochrome `Y10_1X10` media bus format.
+2. Use `v4l2-ctl -d /dev/videoN --list-formats` on that node to check for `ip3y`.
+   Set `device_path` and `recording_plugin = ipu3` in Howdy's configuration.
+3. Run `sudo howdy test` to check that the preview opens and shows an upright
+   image. Close it and open it again to check that the camera was released.
+4. When reporting results, include the device model, kernel version, sensor
+   name, reported format and any error message. Face images and enrollment
+   files are unnecessary.
 
 ## Contributing [![](https://img.shields.io/travis/boltgolt/howdy/dev.svg?label=dev%20build)](https://github.com/boltgolt/howdy/tree/dev) [![](https://img.shields.io/github/issues-raw/boltgolt/howdy/enhancement.svg?label=feature+requests&colorB=4c1)](https://github.com/boltgolt/howdy/issues?q=is%3Aissue+is%3Aopen+label%3Aenhancement)
 
