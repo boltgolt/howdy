@@ -272,6 +272,31 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
     return pam_res;
   }
 
+  // For services such as su, the target user may be root while the face
+  // belongs to the original caller. This is opt-in because PAM_RUSER is not
+  // authenticated by PAM and must only be trusted for services that set it.
+  bool use_ruser = false;
+  for (int i = 0; i < argc; i++) {
+    if (std::string_view(argv[i]) == "auth_user=ruser") {
+      use_ruser = true;
+      break;
+    }
+  }
+
+  if (use_ruser) {
+    const char *ruser = nullptr;
+    pam_res = pam_get_item(pamh, PAM_RUSER,
+                           reinterpret_cast<const void **>(&ruser));
+    if (pam_res != PAM_SUCCESS || ruser == nullptr || *ruser == '\0') {
+      pam_syslog(pamh, LOG_ERR,
+                 "auth_user=ruser requested but PAM_RUSER is unavailable");
+      return PAM_AUTH_ERR;
+    }
+
+    username = const_cast<char *>(ruser);
+    pam_syslog(pamh, LOG_INFO, "Using PAM_RUSER for face model: %s", username);
+  }
+
   // Check if we should continue
   pam_res = check_enabled(pamh, config, username);
   if (pam_res != PAM_SUCCESS) {
