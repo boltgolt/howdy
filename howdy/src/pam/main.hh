@@ -9,7 +9,7 @@
 #include <cstdint>
 
 enum class ConfirmationType : std::uint8_t { Unset, Howdy, Pam };
-enum class Workaround : std::uint8_t { Off, Input, Native };
+enum class Workaround : std::uint8_t { Off, Input };
 
 // Exit status codes returned by the compare process
 enum CompareError : std::uint8_t {
@@ -24,7 +24,6 @@ enum CompareError : std::uint8_t {
 inline const std::map<std::string, Workaround> workaround_keys = {
     {"off", Workaround::Off},
     {"input", Workaround::Input},
-    {"native", Workaround::Native},
 };
 
 inline auto get_workaround(const std::string &workaround)

@@ -7,6 +7,7 @@ import struct
 import subprocess
 import threading
 import paths_factory
+import privilege
 
 from i18n import _
 
@@ -87,7 +88,10 @@ class OnboardingWindow(gtk.Window):
 			self.enable_next()
 			return
 
-		self.proc = subprocess.Popen(["./install.sh"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=paths_factory.dlib_data_dir_path())
+		# The installer writes the dlib data files; escalate through
+		# polkit only if the data directory is not writable
+		install_sh = str(paths_factory.dlib_data_dir_path() / "install.sh")
+		self.proc = privilege.popen_escalated([install_sh], paths_factory.dlib_data_dir_path(), write=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=paths_factory.dlib_data_dir_path())
 
 		self.download_lines = []
 		self.read_download_line()
@@ -294,7 +298,7 @@ class OnboardingWindow(gtk.Window):
 			self.show_error(_("Error selecting camera"))
 
 		device_path = listmodel.get_value(listmodel.get_iter(rowlist[0]), 2)
-		self.proc = subprocess.Popen(["howdy", "set", "device_path", device_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+		self.proc = privilege.popen_howdy(["set", "device_path", device_path], paths_factory.config_file_path(), write=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 		self.window.set_focus(self.builder.get_object("scanbutton"))
 
@@ -313,7 +317,7 @@ class OnboardingWindow(gtk.Window):
 		glib.timeout_add(600, self.run_add)
 
 	def run_add(self):
-		proc = subprocess.run(["howdy", "add", "-y"], capture_output=True, text=True)
+		proc = privilege.run_howdy(["add", "-y"], paths_factory.user_models_dir_path(), write=True)
 		status = proc.returncode
 		output = proc.stdout + proc.stderr
 
@@ -348,7 +352,7 @@ class OnboardingWindow(gtk.Window):
 		elif radio_selected == "radiosecure":
 			radio_certanty = 2.2
 
-		self.proc = subprocess.Popen(["howdy", "set", "certainty", str(radio_certanty)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+		self.proc = privilege.popen_howdy(["set", "certainty", str(radio_certanty)], paths_factory.config_file_path(), write=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 		self.nextbutton.hide()
 		self.builder.get_object("cancelbutton").hide()

@@ -20,7 +20,7 @@ public:
   template <typename R, typename P>
   auto wait(std::chrono::duration<R, P> dur) -> std::future_status;
   auto get() -> T;
-  void stop(bool force);
+  void stop();
   ~optional_task();
 };
 
@@ -51,29 +51,20 @@ template <typename T> auto optional_task<T>::get() -> T {
   return future.get();
 }
 
-// Stop the thread:
-// - if `force` is `false`, by joining the thread.
-// - if `force` is `true`, by cancelling the thread using `pthread_cancel`.
-// WARNING: This function should be used with extreme caution when `force` is
-// set to `true`.
-template <typename T> void optional_task<T>::stop(bool force) {
+// Stop the thread by joining it.
+template <typename T> void optional_task<T>::stop() {
   if (!(is_active && thread.joinable()) && spawned) {
     is_active = false;
     return;
   }
 
-  // We use pthread to cancel the thread
-  if (force) {
-    auto native_hd = thread.native_handle();
-    pthread_cancel(native_hd);
-  }
   thread.join();
   is_active = false;
 }
 
 template <typename T> optional_task<T>::~optional_task<T>() {
   if (is_active && spawned) {
-    stop(false);
+    stop();
   }
 }
 

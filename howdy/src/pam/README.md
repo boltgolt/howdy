@@ -37,5 +37,5 @@ auth  sufficient  pam_howdy.so
 The `workaround` option from the config file can be overridden for a single service:
 
 ``` pam
-auth  sufficient  pam_howdy.so  workaround=native
+auth  sufficient  pam_howdy.so  workaround=input
 ```
