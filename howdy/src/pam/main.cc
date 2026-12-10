@@ -4,8 +4,10 @@
 
 #include <fcntl.h>
 #include <glob.h>
+#include <grp.h>
 #include <libintl.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <spawn.h>
 #include <stdexcept>
 #include <sys/signalfd.h>
@@ -131,17 +133,111 @@ auto howdy_status(pam_handle_t *pamh, char *username, int status,
   return PAM_SUCCESS;
 }
 
+// File descriptor the PAM module passes the open face model on when it runs
+// the compare subprocess as an unprivileged user, and the environment
+// variable that tells compare to read the model from it instead of a path.
+const auto MODEL_FD = 3;
+const auto MODEL_FD_ENV = "HOWDY_MODEL_FD";
+
+/**
+ * Spawn the compare subprocess as the target user, passing the open face
+ * model on MODEL_FD. The module itself stays root; only the child drops
+ * privileges, so a root-only model file can still be read without the
+ * whole CPython + dlib + OpenCV process running as root.
+ * @param  pamh     The handle to interface directly with PAM
+ * @param  username The user whose model was opened and who compare runs as
+ * @param  model_fd Open file descriptor for the user's face model
+ * @param  args     Argument vector for the compare process
+ * @param  envp     Environment for the compare process
+ * @return          The child pid, or -1 on failure
+ */
+auto spawn_compare_as_user(pam_handle_t *pamh, const char *username,
+                           int model_fd, char *const *args,
+                           char *const *envp) -> pid_t {
+  // Resolve the user and their groups here, in the parent: getpwnam() and
+  // getgrouplist() are not async-signal-safe and must not run in the child
+  // between fork() and execve().
+  passwd *pw = getpwnam(username);
+  if (pw == nullptr) {
+    pam_syslog(pamh, LOG_ERR, "Failed to resolve user %s", username);
+    return -1;
+  }
+
+  int ngroups = 0;
+  getgrouplist(username, pw->pw_gid, nullptr, &ngroups);
+  std::vector<gid_t> groups(ngroups);
+  if (getgrouplist(username, pw->pw_gid, groups.data(), &ngroups) < 0) {
+    pam_syslog(pamh, LOG_ERR, "Failed to resolve groups for user %s",
+               username);
+    return -1;
+  }
+  groups.resize(ngroups);
+
+  pid_t child_pid = fork();
+  if (child_pid < 0) {
+    pam_syslog(pamh, LOG_ERR, "Failed to fork the howdy process: %s (%d)",
+               strerror(errno), errno);
+    return -1;
+  }
+
+  if (child_pid == 0) {
+    // Child: only async-signal-safe calls from here until execve(), the
+    // module runs threads in the parent. Any failure here exits without
+    // running compare, never as root.
+    if (dup2(model_fd, MODEL_FD) < 0) {
+      _exit(1);
+    }
+    if (model_fd != MODEL_FD) {
+      close(model_fd);
+    }
+
+    // Send the output of the python subprocess to stderr, as stdout can be
+    // a protocol channel of the program using PAM (like polkit-agent-helper-1)
+    if (fcntl(STDERR_FILENO, F_GETFD) != -1) {
+      dup2(STDERR_FILENO, STDOUT_FILENO);
+    } else {
+      // Discard the output if the program using PAM has closed stderr
+      int devnull = open("/dev/null", O_WRONLY);
+      if (devnull >= 0) {
+        dup2(devnull, STDOUT_FILENO);
+        if (devnull != STDOUT_FILENO) {
+          close(devnull);
+        }
+      }
+    }
+
+    if (setgroups(static_cast<int>(groups.size()), groups.data()) != 0) {
+      _exit(1);
+    }
+    if (setgid(pw->pw_gid) != 0) {
+      _exit(1);
+    }
+    if (setuid(pw->pw_uid) != 0) {
+      _exit(1);
+    }
+
+    execve(PYTHON_EXECUTABLE_PATH, args, envp);
+    _exit(127);
+  }
+
+  return child_pid;
+}
+
 /**
  * Check if Howdy should be enabled according to the configuration and the
- * environment.
- * @param  pamh   The handle to interface directly with PAM
- * @param  config INI configuration
+ * environment. On success the user's face model is left open in model_fd
+ * for the caller to pass to the compare subprocess (see HOWDY_MODEL_FD);
+ * the caller closes it.
+ * @param  pamh     The handle to interface directly with PAM
+ * @param  config   INI configuration
  * @param  username Username
- * @return        Returns PAM_AUTHINFO_UNAVAIL if it shouldn't be enabled,
+ * @param  model_fd Receives the open file descriptor for the face model,
+ *                   -1 if no model could be opened
+ * @return          Returns PAM_AUTHINFO_UNAVAIL if it shouldn't be enabled,
  * PAM_SUCCESS otherwise
  */
 auto check_enabled(pam_handle_t *pamh, const INIReader &config,
-                   const char *username) -> int {
+                   const char *username, int &model_fd) -> int {
   // Stop executing if Howdy has been disabled in the config
   if (config.GetBoolean("core", "disabled", false)) {
     pam_syslog(pamh, LOG_INFO, "Skipped authentication, Howdy is disabled");
@@ -192,10 +288,35 @@ auto check_enabled(pam_handle_t *pamh, const INIReader &config,
     globfree(&glob_result);
   }
 
-  // pre-check if this user has face model file
+  // Open the face model here and hand the descriptor to the caller: the
+  // compare subprocess runs as the target user and cannot re-open a
+  // root-only model file, so it reads the model from this descriptor
+  // instead (see HOWDY_MODEL_FD). Opening first and fstat()ing closes the
+  // stat() -> open() window in which the path could be swapped.
   auto model_path = std::string(USER_MODELS_DIR) + "/" + username + ".dat";
+  model_fd = open(model_path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (model_fd < 0) {
+    return PAM_AUTHINFO_UNAVAIL;
+  }
+
+  // Keep the model descriptor above the standard descriptors: the spawn
+  // path tests whether stderr is open with fcntl(), and a model opened as
+  // descriptor 2 would fake a closed stderr as open.
+  if (model_fd <= STDERR_FILENO) {
+    int safe_fd = fcntl(model_fd, F_DUPFD, STDERR_FILENO + 1);
+    if (safe_fd < 0) {
+      close(model_fd);
+      model_fd = -1;
+      return PAM_AUTHINFO_UNAVAIL;
+    }
+    close(model_fd);
+    model_fd = safe_fd;
+  }
+
   struct stat stat_;
-  if (stat(model_path.c_str(), &stat_) != 0) {
+  if (fstat(model_fd, &stat_) != 0 || !S_ISREG(stat_.st_mode)) {
+    close(model_fd);
+    model_fd = -1;
     return PAM_AUTHINFO_UNAVAIL;
   }
 
@@ -272,8 +393,10 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
     return pam_res;
   }
 
-  // Check if we should continue
-  pam_res = check_enabled(pamh, config, username);
+  // Check if we should continue, opening the face model on the way: the
+  // descriptor is passed to the compare subprocess (see HOWDY_MODEL_FD)
+  int model_fd = -1;
+  pam_res = check_enabled(pamh, config, username, model_fd);
   if (pam_res != PAM_SUCCESS) {
     return pam_res;
   }
@@ -333,8 +456,8 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
                                      O_WRONLY, 0);
   }
 
-  // Only pass the variables needed to show the auth UI, as the python
-  // subprocess runs as root the rest of the environment can't be trusted
+  // Only pass the variables needed to show the auth UI, as the rest of the
+  // environment can't be trusted
   std::vector<std::string> env_vars;
   for (const char *name :
        {"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"}) {
@@ -352,6 +475,14 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
     }
   }
 
+  // Tell compare to read the face model from the descriptor the module
+  // passes it instead of re-opening the model file, but only when the
+  // module runs as root and drops to the target user (see below)
+  if (geteuid() == 0) {
+    env_vars.emplace_back(std::string(MODEL_FD_ENV) + "=" +
+                          std::to_string(MODEL_FD));
+  }
+
   // Build the null terminated array posix_spawnp expects
   std::vector<char *> envp;
   envp.reserve(env_vars.size() + 1);
@@ -360,17 +491,39 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
   }
   envp.push_back(nullptr);
 
-  // Start the python subprocess
-  int spawn_res =
-      posix_spawnp(&child_pid, PYTHON_EXECUTABLE_PATH, &file_actions, nullptr,
-                   const_cast<char *const *>(args), envp.data());
-  posix_spawn_file_actions_destroy(&file_actions);
+  // The compare subprocess only needs the video device and the user's own
+  // face model, so when the module runs as root it drops to the target
+  // user before executing compare and passes the open model on a file
+  // descriptor. In an unprivileged PAM stack there is nothing to drop
+  // from, so compare runs in the current user context exactly as before.
+  if (geteuid() == 0) {
+    posix_spawn_file_actions_destroy(&file_actions);
+    child_pid = spawn_compare_as_user(pamh, username, model_fd,
+                                      const_cast<char *const *>(args),
+                                      envp.data());
+    close(model_fd);
+    model_fd = -1;
+    if (child_pid < 0) {
+      return PAM_SYSTEM_ERR;
+    }
+  } else {
+    // No privilege to drop and no descriptor to pass: close the model
+    // again, compare reads it by path in the current user context.
+    close(model_fd);
+    model_fd = -1;
 
-  // posix_spawnp returns the error code instead of setting errno
-  if (spawn_res != 0) {
-    pam_syslog(pamh, LOG_ERR, "Can't spawn the howdy process: %s (%d)",
-               strerror(spawn_res), spawn_res);
-    return PAM_SYSTEM_ERR;
+    // Start the python subprocess
+    int spawn_res =
+        posix_spawnp(&child_pid, PYTHON_EXECUTABLE_PATH, &file_actions,
+                     nullptr, const_cast<char *const *>(args), envp.data());
+    posix_spawn_file_actions_destroy(&file_actions);
+
+    // posix_spawnp returns the error code instead of setting errno
+    if (spawn_res != 0) {
+      pam_syslog(pamh, LOG_ERR, "Can't spawn the howdy process: %s (%d)",
+                 strerror(spawn_res), spawn_res);
+      return PAM_SYSTEM_ERR;
+    }
   }
 
   // NOTE: We should replace mutex and condition_variable by atomic wait, but
