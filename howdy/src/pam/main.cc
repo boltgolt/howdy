@@ -6,7 +6,6 @@
 #include <glob.h>
 #include <grp.h>
 #include <libintl.h>
-#include <pthread.h>
 #include <pwd.h>
 #include <spawn.h>
 #include <stdexcept>
@@ -586,11 +585,11 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
   if (confirmation_type == ConfirmationType::Pam) {
     // We kill the child because we don't need its result
     kill(child_pid, SIGTERM);
-    child_task.stop(false);
+    child_task.stop();
 
     // We just wait for the thread to stop since it's this one which sent us the
     // confirmation type
-    pass_task.stop(false);
+    pass_task.stop();
 
     char *password = nullptr;
     std::tie(pam_res, password) = pass_task.get();
@@ -604,7 +603,7 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
   }
 
   // The compare process has finished its execution
-  child_task.stop(false);
+  child_task.stop();
 
   // Get python process status code
   int status = child_task.get();
@@ -614,7 +613,7 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
   // still be typing their password
   if (WIFEXITED(status) && WEXITSTATUS(status) != EXIT_SUCCESS && ask_pass) {
     // Wait for the password to be typed
-    pass_task.stop(false);
+    pass_task.stop();
 
     char *password = nullptr;
     std::tie(pam_res, password) = pass_task.get();
@@ -627,15 +626,9 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
     return PAM_IGNORE;
   }
 
-  // We want to stop the password prompt, either by canceling the thread when
-  // workaround is set to "native", or by emulating "Enter" input with
-  // "input"
+  // We want to stop the password prompt by emulating an "Enter" input
 
-  // UNSAFE: We cancel the thread using pthread, pam_get_authtok seems to be
-  // a cancellation point
-  if (workaround == Workaround::Native) {
-    pass_task.stop(true);
-  } else if (workaround == Workaround::Input) {
+  if (workaround == Workaround::Input) {
     // We check if we have the right permissions on /dev/uinput
     if (euidaccess("/dev/uinput", W_OK | R_OK) != 0) {
       pam_syslog(pamh, LOG_WARNING,
@@ -674,7 +667,7 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
 
     // We stop the thread (will block until the enter key is pressed if the
     // input wasn't focused or if the uinput device failed to send keypress)
-    pass_task.stop(false);
+    pass_task.stop();
   }
 
   return howdy_status(pamh, username, status, config, conv_function);
