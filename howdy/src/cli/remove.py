@@ -73,6 +73,7 @@ if not found:
 if len(encodings) == 1:
 	os.remove(paths_factory.user_model_path(user))
 	print(_("Removed last model, howdy disabled for user"))
+	paths_factory.restrict_existing_model_files()
 else:
 	# A place holder to contain the encodings that will remain
 	new_encodings = []
@@ -86,4 +87,9 @@ else:
 	with open(enc_file, "w") as datafile:
 		json.dump(new_encodings, datafile)
 
+	# Set the model file permissions from the models directory shape
+	paths_factory.restrict_model_file(enc_file)
+	paths_factory.restrict_existing_model_files()
+
 	print(_("Removed model {}").format(id))
+

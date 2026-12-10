@@ -57,7 +57,7 @@ encodings = []
 # Make the ./models folder if it doesn't already exist
 if not os.path.exists(paths_factory.user_models_dir_path()):
 	print(_("No face model folder found, creating one"))
-	os.makedirs(paths_factory.user_models_dir_path())
+paths_factory.ensure_models_dir()
 
 # To try read a premade encodings file if it exists
 try:
@@ -227,6 +227,10 @@ encodings.append(insert_model)
 with open(enc_file, "w") as datafile:
 	json.dump(encodings, datafile)
 
+# Set the model file permissions from the models directory shape
+paths_factory.restrict_model_file(enc_file)
+paths_factory.restrict_existing_model_files()
+
 # Give let the user know how it went
-print(_("""\nScan complete
-Added a new model to """) + user)
+print(_("""\nScan complete\nAdded a new model to """) + user)
+
