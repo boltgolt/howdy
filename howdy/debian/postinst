@@ -4,6 +4,7 @@
 
 # Import required modules
 import fileinput
+import grp
 import subprocess
 import sys
 import os
@@ -220,6 +221,29 @@ print("CNN saved to config, CUDA " + ("enabled" if cuda_used else "disabled"))
 # Secure the howdy folder
 handleStatus(sc(["chmod 755 -R /lib/security/howdy/"], shell=True))
 handleStatus(sc(["chmod 755 -R /etc/howdy/"], shell=True))
+
+# Restrict biometric model files, mirroring the models directory
+# permission shape in paths_factory: owner-only by default (dir 0700,
+# files 0600), or the howdy group shape where the directory opts in
+# (dir keeps the admin's mode, files 0640 with the directory's group).
+models_dir = "/etc/howdy/models"
+if os.path.isdir(models_dir):
+	dir_stat = os.stat(models_dir)
+	try:
+		shared = grp.getgrgid(dir_stat.st_gid).gr_name == "howdy"
+	except KeyError:
+		shared = False
+	if not shared:
+		os.chmod(models_dir, 0o700)
+	for name in sorted(os.listdir(models_dir)):
+		if not name.endswith(".dat"):
+			continue
+		model_file = os.path.join(models_dir, name)
+		if shared:
+			os.chown(model_file, -1, dir_stat.st_gid)
+			os.chmod(model_file, 0o640)
+		else:
+			os.chmod(model_file, 0o600)
 
 # Allow anyone to execute the python CLI
 os.chmod("/lib/security/howdy", 0o755)
