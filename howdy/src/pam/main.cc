@@ -222,7 +222,7 @@ auto spawn_compare_as_user(pam_handle_t *pamh, const char *username,
     // host process may hold root-opened files, and none of them may
     // survive into the unprivileged compare process. Descriptors 0/1/2
     // are stdio and MODEL_FD is the model; everything else goes.
-    close_range(MODEL_FD + 1, ~0U);
+    close_range(MODEL_FD + 1, ~0U, 0);
 
     execve(PYTHON_EXECUTABLE_PATH, args, envp);
     _exit(127);
