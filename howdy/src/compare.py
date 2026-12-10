@@ -295,86 +295,89 @@ while True:
 	frame = rotate_frame(frame, rotate, frames)
 	gsframe = rotate_frame(gsframe, rotate, frames)
 
-	# Get all faces from that frame as encodings
-	# Upsamples 1 time
-	face_locations = face_detector(gsframe, 1)
-	# Loop through each face
-	for fl in face_locations:
-		if use_cnn:
-			fl = fl.rect
+	# Get all faces from that frame as encodings. For HOG, try without
+	# upsampling first and fall back to 1x upsampling only if that pass finds
+	# no matching face.
+	upsample_passes = (1,) if use_cnn else (0, 1)
+	for upsample in upsample_passes:
+		face_locations = face_detector(gsframe, upsample)
+		# Loop through each face
+		for fl in face_locations:
+			if use_cnn:
+				fl = fl.rect
 
-		# Fetch the faces in the image
-		face_landmark = pose_predictor(frame, fl)
-		face_encoding = np.array(face_encoder.compute_face_descriptor(frame, face_landmark, 1))
+			# Fetch the faces in the image
+			face_landmark = pose_predictor(frame, fl)
+			face_encoding = np.array(face_encoder.compute_face_descriptor(frame, face_landmark, 1))
 
-		# Match this found face against a known face
-		matches = np.linalg.norm(encodings - face_encoding, axis=1)
+			# Match this found face against a known face
+			matches = np.linalg.norm(encodings - face_encoding, axis=1)
 
-		# Get best match
-		match_index = np.argmin(matches)
-		match = matches[match_index]
+			# Get best match
+			match_index = np.argmin(matches)
+			match = matches[match_index]
 
-		# Update certainty if we have a new low
-		if lowest_certainty > match:
-			lowest_certainty = match
+			# Update certainty if we have a new low
+			if lowest_certainty > match:
+				lowest_certainty = match
 
-		# Check if a match that's confident enough
-		if 0 < match < video_certainty:
-			timings["tt"] = time.monotonic() - timings["st"]
-			timings["fl"] = time.monotonic() - timings["fr"]
+			# Check if a match that's confident enough
+			if 0 < match < video_certainty:
+				timings["tt"] = time.monotonic() - timings["st"]
+				timings["fl"] = time.monotonic() - timings["fr"]
 
-			# If set to true in the config, print debug text
-			if end_report:
-				def print_timing(label, k):
-					"""Helper function to print a timing from the list"""
-					print("  %s: %dms" % (label, round(timings[k] * 1000)))
+				# If set to true in the config, print debug text
+				if end_report:
+					def print_timing(label, k):
+						"""Helper function to print a timing from the list"""
+						print("  %s: %dms" % (label, round(timings[k] * 1000)))
 
-				# Print a nice timing report
-				print(_("Time spent"))
-				print_timing(_("Starting up"), "in")
-				print(_("  Open cam + load libs: %dms") % (round(max(timings["ll"], timings["ic"]) * 1000, )))
-				print_timing(_("  Opening the camera"), "ic")
-				print_timing(_("  Importing recognition libs"), "ll")
-				print_timing(_("Searching for known face"), "fl")
-				print_timing(_("Total time"), "tt")
+					# Print a nice timing report
+					print(_("Time spent"))
+					print_timing(_("Starting up"), "in")
+					print(_("  Open cam + load libs: %dms") % (round(max(timings["ll"], timings["ic"]) * 1000, )))
+					print_timing(_("  Opening the camera"), "ic")
+					print_timing(_("  Importing recognition libs"), "ll")
+					print_timing(_("Searching for known face"), "fl")
+					print_timing(_("Total time"), "tt")
 
-				print(_("\nResolution"))
-				width = video_capture.fw or 1
-				print(_("  Native: %dx%d") % (height, width))
-				# Save the new size for diagnostics
-				scale_height, scale_width = frame.shape[:2]
-				print(_("  Used: %dx%d") % (scale_height, scale_width))
+					print(_("\nResolution"))
+					width = video_capture.fw or 1
+					print(_("  Native: %dx%d") % (height, width))
+					# Save the new size for diagnostics
+					scale_height, scale_width = frame.shape[:2]
+					print(_("  Used: %dx%d") % (scale_height, scale_width))
 
-				# Show the total number of frames and calculate the FPS by dividing it by the total scan time
-				print(_("\nFrames searched: %d (%.2f fps)") % (frames, frames / timings["fl"]))
-				print(_("Black frames ignored: %d ") % (black_tries, ))
-				print(_("Dark frames ignored: %d ") % (dark_tries, ))
-				print(_("Certainty of winning frame: %.3f") % (match * 10, ))
+					# Show the total number of frames and calculate the FPS by dividing it by the total scan time
+					print(_("\nFrames searched: %d (%.2f fps)") % (frames, frames / timings["fl"]))
+					print(_("Black frames ignored: %d ") % (black_tries, ))
+					print(_("Dark frames ignored: %d ") % (dark_tries, ))
+					print(_("Certainty of winning frame: %.3f") % (match * 10, ))
 
-				print(_("Winning model: %d (\"%s\")") % (match_index, models[match_index]["label"]))
+					print(_("Winning model: %d (\"%s\")") % (match_index, models[match_index]["label"]))
 
-			# Make snapshot if enabled
-			if save_successful:
-				make_snapshot(_("SUCCESSFUL"))
+				# Make snapshot if enabled
+				if save_successful:
+					make_snapshot(_("SUCCESSFUL"))
 
-			# Run rubberstamps if enabled
-			if config.getboolean("rubberstamps", "enabled", fallback=False):
-				import rubberstamps
+				# Run rubberstamps if enabled
+				if config.getboolean("rubberstamps", "enabled", fallback=False):
+					import rubberstamps
 
-				send_to_ui("S", "")
+					send_to_ui("S", "")
 
-				if "gtk_proc" not in vars():
-					gtk_proc = None
+					if "gtk_proc" not in vars():
+						gtk_proc = None
 
-				rubberstamps.execute(config, gtk_proc, {
-					"video_capture": video_capture,
-					"face_detector": face_detector,
-					"pose_predictor": pose_predictor,
-					"clahe": clahe
-				})
+					rubberstamps.execute(config, gtk_proc, {
+						"video_capture": video_capture,
+						"face_detector": face_detector,
+						"pose_predictor": pose_predictor,
+						"clahe": clahe
+					})
 
-			# End peacefully
-			exit(0)
+				# End peacefully
+				exit(0)
 
 	if exposure != -1:
 		# For a strange reason on some cameras (e.g. Lenoxo X1E) setting manual exposure works only after a couple frames
