@@ -137,6 +137,17 @@ class VideoCapture:
 				self.config.get("video", "device_format", fallback="v4l2")
 			)
 
+		elif recording_plugin == "v4l2":
+			# Start video capture directly through Linux V4L2 mmap
+			from recorders.v4l2_reader import v4l2_reader
+			self.internal = v4l2_reader(
+				self.config.get("video", "device_path"),
+				timeout=self.config.getfloat("video", "timeout", fallback=4.0)
+			)
+			self.fps = self.config.getint("video", "device_fps", fallback=0)
+			if self.fps > 0:
+				self.internal.set(cv2.CAP_PROP_FPS, self.fps)
+
 		else:
 			# Start video capture on the IR camera through OpenCV
 			self.internal = cv2.VideoCapture(
