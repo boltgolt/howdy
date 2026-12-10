@@ -156,16 +156,16 @@ auto spawn_compare_as_user(pam_handle_t *pamh, const char *username,
   // Resolve the user and their groups here, in the parent: getpwnam() and
   // getgrouplist() are not async-signal-safe and must not run in the child
   // between fork() and execve().
-  passwd *pw = getpwnam(username);
-  if (pw == nullptr) {
+  passwd *pw_entry = getpwnam(username);
+  if (pw_entry == nullptr) {
     pam_syslog(pamh, LOG_ERR, "Failed to resolve user %s", username);
     return -1;
   }
 
   int ngroups = 0;
-  getgrouplist(username, pw->pw_gid, nullptr, &ngroups);
+  getgrouplist(username, pw_entry->pw_gid, nullptr, &ngroups);
   std::vector<gid_t> groups(ngroups);
-  if (getgrouplist(username, pw->pw_gid, groups.data(), &ngroups) < 0) {
+  if (getgrouplist(username, pw_entry->pw_gid, groups.data(), &ngroups) < 0) {
     pam_syslog(pamh, LOG_ERR, "Failed to resolve groups for user %s",
                username);
     return -1;
@@ -208,10 +208,10 @@ auto spawn_compare_as_user(pam_handle_t *pamh, const char *username,
     if (setgroups(static_cast<int>(groups.size()), groups.data()) != 0) {
       _exit(1);
     }
-    if (setgid(pw->pw_gid) != 0) {
+    if (setgid(pw_entry->pw_gid) != 0) {
       _exit(1);
     }
-    if (setuid(pw->pw_uid) != 0) {
+    if (setuid(pw_entry->pw_uid) != 0) {
       _exit(1);
     }
 
@@ -362,6 +362,60 @@ auto get_service_workaround(pam_handle_t *pamh, const INIReader &config,
 }
 
 /**
+ * Start the compare subprocess, dropping to the target user when the module
+ * runs as root and passing the open face model on a descriptor; in an
+ * unprivileged PAM stack compare runs in the current user context exactly
+ * as before and reads the model by path. Consumes (closes) model_fd and
+ * destroys file_actions on either path.
+ * @param  pamh         The handle to interface directly with PAM
+ * @param  username     The user compare runs as when dropping privileges
+ * @param  model_fd     Open file descriptor for the user's face model
+ * @param  args         Argument vector for the compare process
+ * @param  envp         Environment for the compare process
+ * @param  file_actions Spawn file actions for the unprivileged path
+ * @return              The child pid, or -1 on failure
+ */
+auto start_compare_process(pam_handle_t *pamh, const char *username,
+                           int model_fd, char *const *args,
+                           char *const *envp,
+                           posix_spawn_file_actions_t *file_actions) -> pid_t {
+  pid_t child_pid = -1;
+
+  // The compare subprocess only needs the video device and the user's own
+  // face model, so when the module runs as root it drops to the target
+  // user before executing compare and passes the open model on a file
+  // descriptor. In an unprivileged PAM stack there is nothing to drop
+  // from, so compare runs in the current user context exactly as before.
+  if (geteuid() == 0) {
+    posix_spawn_file_actions_destroy(file_actions);
+    child_pid = spawn_compare_as_user(pamh, username, model_fd, args, envp);
+    close(model_fd);
+    if (child_pid < 0) {
+      return -1;
+    }
+  } else {
+    // No privilege to drop and no descriptor to pass: close the model
+    // again, compare reads it by path in the current user context.
+    close(model_fd);
+
+    // Start the python subprocess
+    int spawn_res =
+        posix_spawnp(&child_pid, PYTHON_EXECUTABLE_PATH, file_actions,
+                     nullptr, args, envp);
+    posix_spawn_file_actions_destroy(file_actions);
+
+    // posix_spawnp returns the error code instead of setting errno
+    if (spawn_res != 0) {
+      pam_syslog(pamh, LOG_ERR, "Can't spawn the howdy process: %s (%d)",
+                 strerror(spawn_res), spawn_res);
+      return -1;
+    }
+  }
+
+  return child_pid;
+}
+
+/**
  * The main function, runs the identification and authentication
  * @param  pamh     The handle to interface directly with PAM
  * @param  flags    Flags passed on to us by PAM, XORed
@@ -490,39 +544,14 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
   }
   envp.push_back(nullptr);
 
-  // The compare subprocess only needs the video device and the user's own
-  // face model, so when the module runs as root it drops to the target
-  // user before executing compare and passes the open model on a file
-  // descriptor. In an unprivileged PAM stack there is nothing to drop
-  // from, so compare runs in the current user context exactly as before.
-  if (geteuid() == 0) {
-    posix_spawn_file_actions_destroy(&file_actions);
-    child_pid = spawn_compare_as_user(pamh, username, model_fd,
-                                      const_cast<char *const *>(args),
-                                      envp.data());
-    close(model_fd);
-    model_fd = -1;
-    if (child_pid < 0) {
-      return PAM_SYSTEM_ERR;
-    }
-  } else {
-    // No privilege to drop and no descriptor to pass: close the model
-    // again, compare reads it by path in the current user context.
-    close(model_fd);
-    model_fd = -1;
-
-    // Start the python subprocess
-    int spawn_res =
-        posix_spawnp(&child_pid, PYTHON_EXECUTABLE_PATH, &file_actions,
-                     nullptr, const_cast<char *const *>(args), envp.data());
-    posix_spawn_file_actions_destroy(&file_actions);
-
-    // posix_spawnp returns the error code instead of setting errno
-    if (spawn_res != 0) {
-      pam_syslog(pamh, LOG_ERR, "Can't spawn the howdy process: %s (%d)",
-                 strerror(spawn_res), spawn_res);
-      return PAM_SYSTEM_ERR;
-    }
+  // Start compare, dropping to the target user when the module runs as
+  // root (see start_compare_process); the model descriptor is consumed.
+  child_pid = start_compare_process(pamh, username, model_fd,
+                                    const_cast<char *const *>(args),
+                                    envp.data(), &file_actions);
+  model_fd = -1;
+  if (child_pid < 0) {
+    return PAM_SYSTEM_ERR;
   }
 
   // NOTE: We should replace mutex and condition_variable by atomic wait, but
