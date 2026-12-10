@@ -1,6 +1,3 @@
-// close_range() needs _GNU_SOURCE for its declaration (glibc >= 2.34).
-#define _GNU_SOURCE
-
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
