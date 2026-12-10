@@ -91,10 +91,10 @@ class pyv4l2_reader:
 		img_bgr = cvtColor(img, COLOR_GRAY2BGR)
 
 		# Convert the grayscale image array into a proper RGB style numpy array
-		img2 = (numpy.frombuffer(img_bgr, numpy.uint8).reshape([352, 352, 3]))
+		img2 = (numpy.frombuffer(img_bgr, numpy.uint8).reshape([self.height, self.width, 3]))
 
 		# Return a single frame of video
-		return 0, img2
+		return 1, img2
 
 	def release(self):
 		""" Empty our array. If we had a hold on the camera, we would give it back here. """
