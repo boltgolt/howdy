@@ -91,8 +91,7 @@ class OnboardingWindow(gtk.Window):
 		# The installer writes the dlib data files; escalate through
 		# polkit only if the data directory is not writable
 		install_sh = str(paths_factory.dlib_data_dir_path() / "install.sh")
-		cmd = privilege.escalate_if_needed([install_sh], paths_factory.dlib_data_dir_path(), write=True)
-		self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=paths_factory.dlib_data_dir_path())
+		self.proc = privilege.popen_escalated([install_sh], paths_factory.dlib_data_dir_path(), write=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=paths_factory.dlib_data_dir_path())
 
 		self.download_lines = []
 		self.read_download_line()
