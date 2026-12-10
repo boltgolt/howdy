@@ -20,6 +20,17 @@ else
 	curl --location --retry 5 --output shape_predictor_5_face_landmarks.dat.bz2 https://github.com/davisking/dlib-models/raw/master/shape_predictor_5_face_landmarks.dat.bz2
 fi
 
+# Verify the downloads before unpacking them as root: the archives land
+# on disk with root privileges, so a tampered download must fail the
+# install instead of being unpacked. Sums pinned to the upstream files
+# at https://github.com/davisking/dlib-models (master).
+echo "Verifying downloads..."
+sha256sum -c - <<EOF || { echo "SHA256 verification failed, refusing to unpack the model data" >&2; exit 1; }
+abb1f61041e434465855ce81c2bd546e830d28bcbed8d27ffbe5bb408b11553a  dlib_face_recognition_resnet_model_v1.dat.bz2
+db9e9e40f092c118d5eb3e643935b216838170793559515541c56a2b50d9fc84  mmod_human_face_detector.dat.bz2
+6e787bbebf5c9efdb793f6cd1f023230c4413306605f24f299f12869f95aa472  shape_predictor_5_face_landmarks.dat.bz2
+EOF
+
 # Uncompress the data files and delete the original archive
 echo " "
 echo "Unpacking..."

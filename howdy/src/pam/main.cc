@@ -1,3 +1,6 @@
+// close_range() needs _GNU_SOURCE for its declaration (glibc >= 2.34).
+#define _GNU_SOURCE
+
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -214,6 +217,12 @@ auto spawn_compare_as_user(pam_handle_t *pamh, const char *username,
     if (setuid(pw_entry->pw_uid) != 0) {
       _exit(1);
     }
+
+    // Close every descriptor above the model fd before execve: the PAM
+    // host process may hold root-opened files, and none of them may
+    // survive into the unprivileged compare process. Descriptors 0/1/2
+    // are stdio and MODEL_FD is the model; everything else goes.
+    close_range(MODEL_FD + 1, ~0U);
 
     execve(PYTHON_EXECUTABLE_PATH, args, envp);
     _exit(127);

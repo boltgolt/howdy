@@ -14,7 +14,9 @@ def escalate_if_needed(argv, path, write=True):
 	pkexec prompts through the session's polkit agent and runs the
 	program as root under the stock org.freedesktop.policykit.exec
 	action; the howdy CLI already attributes a pkexec invocation to
-	the invoking user through PKEXEC_UID.
+	the invoking user through PKEXEC_UID. The program must be a
+	root-owned file no non-root user can write; anything else raises
+	RuntimeError instead of escalating.
 	"""
 	if path is None:
 		return list(argv)
@@ -23,8 +25,19 @@ def escalate_if_needed(argv, path, write=True):
 	if os.access(path, mode):
 		return list(argv)
 
-	# pkexec needs an absolute program path
+	# pkexec needs an absolute program path. Resolve it, then verify it
+	# is a root-owned file no non-root user can write: the program name
+	# comes from the unprivileged GUI, so a binary planted earlier in
+	# PATH must never be the thing that runs as root. Refuse instead.
 	program = shutil.which(argv[0]) or argv[0]
+	try:
+		info = os.stat(program)
+	except OSError as exc:
+		raise RuntimeError(
+			f"refusing to escalate, program not found: {argv[0]}") from exc
+	if info.st_uid != 0 or info.st_mode & 0o022:
+		raise RuntimeError(
+			f"refusing to escalate program not owned by root: {program}")
 	return ["pkexec", program] + list(argv[1:])
 
 
