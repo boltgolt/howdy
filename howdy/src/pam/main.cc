@@ -304,7 +304,12 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
   };
 
   // Initialize gettext
-  setlocale(LC_ALL, "");
+  // The PAM module runs setuid root, so the locale must not come from the
+  // process environment: an empty-string setlocale would read LC_ALL/LANG
+  // from an untrusted caller. Use a fixed default instead, so the module
+  // messages stay in English; the user-facing UI in the subprocess still
+  // gets the caller locale through the gated variables below.
+  setlocale(LC_ALL, "C.UTF-8");
   bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
   textdomain(GETTEXT_PACKAGE);
 
