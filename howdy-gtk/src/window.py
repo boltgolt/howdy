@@ -3,7 +3,6 @@ import gi
 import signal
 import sys
 import os
-import elevate
 import subprocess
 
 from i18n import _
@@ -102,12 +101,17 @@ class MainWindow(gtk.Window):
 
 	def on_about_link(self, label, uri):
 		"""Open links on about page as a non-root user"""
-		try:
-			user = os.getlogin()
-		except Exception:
-			user = os.environ.get("SUDO_USER")
+		if os.geteuid() == 0:
+			# The UI runs as root (e.g. launched through sudo), drop
+			# to the session user for the browser
+			try:
+				user = os.getlogin()
+			except Exception:
+				user = os.environ.get("SUDO_USER")
 
-		proc = subprocess.run(["sudo", "-u", user, "timeout", "10", "xdg-open", uri], capture_output=True, text=True)
+			proc = subprocess.run(["sudo", "-u", user, "timeout", "10", "xdg-open", uri], capture_output=True, text=True)
+		else:
+			proc = subprocess.run(["timeout", "10", "xdg-open", uri], capture_output=True, text=True)
 		status = proc.returncode
 		output = proc.stdout + proc.stderr
 		return True
@@ -123,9 +127,6 @@ class MainWindow(gtk.Window):
 
 # Make sure we quit on a SIGINT
 signal.signal(signal.SIGINT, signal.SIG_DFL)
-
-# Make sure we run as sudo
-elevate.elevate()
 
 # If no models have been created yet or when it is forced, start the onboarding
 if "--force-onboarding" in sys.argv or not os.path.exists(paths_factory.user_models_dir_path()):
