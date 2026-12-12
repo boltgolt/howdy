@@ -143,6 +143,8 @@ MainWindow.on_model_delete = tab_models.on_model_delete
 import tab_video
 MainWindow.on_page_switch = tab_video.on_page_switch
 MainWindow.capture_frame = tab_video.capture_frame
+MainWindow._draw_overlay = tab_video._draw_overlay
+MainWindow._on_encoding_toggle = tab_video._on_encoding_toggle
 import tab_settings
 MainWindow.load_settings = tab_settings.load_settings
 MainWindow.on_settings_changed = tab_settings.on_settings_changed

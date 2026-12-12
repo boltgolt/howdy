@@ -25,6 +25,7 @@ py_paths = configure_file(
 
 sources = files(
     'src/authsticky.py',
+    'src/face_engine.py',
     'src/i18n.py',
     'src/init.py',
     'src/onboarding.py',
