@@ -1,5 +1,6 @@
 import configparser
 import math
+import threading
 import time
 
 from i18n import _
@@ -12,10 +13,10 @@ from gi.repository import GLib as glib
 MAX_HEIGHT = 300
 MAX_WIDTH = 300
 
-# How often to run detection (every Nth frame)
-DETECT_INTERVAL = 5
-# How often to run encoding comparison (every Nth frame)
-ENCODE_INTERVAL = 10
+# Seconds between face detection passes (runs on a worker thread)
+DETECT_PERIOD = 0.08
+# Run the (heavier) recognition step on every Nth detection pass
+ENCODE_EVERY = 2
 
 
 def on_page_switch(self, notebook, page, page_num):
@@ -85,18 +86,13 @@ def on_page_switch(self, notebook, page, page_num):
 				paths_factory.user_models_dir_path(),
 				paths_factory.dlib_data_dir_path(),
 			)
-			# Don't load models yet — active_user may not be set.
-			# Models will be loaded lazily in capture_frame on first valid frame.
-			self._models_load_attempted = False
 		except Exception as e:
 			print(_("Face engine init failed: ") + str(e))
 			self.face_engine = None
 			self.builder.get_object("matchlabel").set_text(_("Face detection unavailable"))
 
 		self.encoding_enabled = True
-		self.frame_count = 0
 		self.last_faces = []
-		self.consecutive_failures = 0
 
 		# Set up the Cairo overlay
 		if not getattr(self, "_handlers_connected", False):
@@ -163,22 +159,116 @@ def on_page_switch(self, notebook, page, page_num):
 		brightnessbar.set_min_value(0)
 		brightnessbar.set_max_value(100)
 		brightnessbar.set_value(0)
-		_stop_loop(self)
-		self._capture_source = glib.timeout_add(20, self.capture_frame)
+		_stop_pipeline(self)
+		# The pipeline owns the camera from here on
+		self._pipeline = _Pipeline(self.capture, self.face_engine, lambda: self.encoding_enabled)
+		self.capture = None
+		self._shown_id = -1
+		self._capture_source = glib.timeout_add(16, self.capture_frame)
 
 	else:
-		_stop_loop(self)
-		if self.capture is not None:
-			self.capture.release()
-			self.capture = None
+		_stop_pipeline(self)
 
 
-def _stop_loop(self):
-	"""Remove the capture timer if one is running (never more than one)."""
+def _stop_pipeline(self):
+	"""Stop the redraw timer and the worker threads, and release the camera."""
 	src = getattr(self, "_capture_source", None)
 	if src:
 		glib.source_remove(src)
 	self._capture_source = None
+
+	pipeline = getattr(self, "_pipeline", None)
+	if pipeline is not None:
+		pipeline.stop()
+	self._pipeline = None
+
+
+class _Pipeline:
+	"""Reads the camera and runs face detection on worker threads, so the GTK
+	main loop never has to wait for either. The UI just draws the latest result."""
+
+	def __init__(self, capture, engine, want_encoding):
+		self.capture = capture
+		self.engine = engine
+		self.want_encoding = want_encoding
+
+		self.lock = threading.Lock()
+		self.frame = None
+		self.frame_id = 0
+		self.faces = []
+		self.darkness = (0.0, False)
+		self.failed = False
+
+		self._quit = threading.Event()
+		self._threads = [threading.Thread(target=self._read_loop, daemon=True)]
+		if engine is not None:
+			self._threads.append(threading.Thread(target=self._detect_loop, daemon=True))
+		for thread in self._threads:
+			thread.start()
+
+	def _read_loop(self):
+		failures = 0
+		while not self._quit.is_set():
+			ret, frame = self.capture.read()
+
+			if not ret or frame is None:
+				failures += 1
+				if failures >= 10:
+					self.failed = True
+					return
+				self._quit.wait(0.02)
+				continue
+
+			failures = 0
+			with self.lock:
+				self.frame = frame
+				self.frame_id += 1
+
+	def _detect_loop(self):
+		import cv2
+
+		try:
+			self.engine.load_all_users()
+		except Exception as e:
+			print(_("Face engine init failed: ") + str(e))
+
+		seen = -1
+		passes = 0
+		previous = []
+
+		while not self._quit.wait(DETECT_PERIOD):
+			with self.lock:
+				frame, frame_id = self.frame, self.frame_id
+
+			if frame is None or frame_id == seen:
+				continue
+			seen = frame_id
+			passes += 1
+
+			try:
+				gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+				darkness = self.engine.compute_darkness(gray)
+
+				encode = self.want_encoding() and passes % ENCODE_EVERY == 0
+				faces = self.engine.detect_and_encode(frame, gray, do_encode=encode)
+				if not encode and self.want_encoding():
+					# Detection-only pass: keep the last match result for faces still there
+					faces = [_inherit(f, previous) for f in faces]
+				previous = faces
+
+				with self.lock:
+					self.faces = faces
+					self.darkness = darkness
+			except Exception as e:
+				print(_("Face detection failed: ") + str(e))
+
+	def stop(self):
+		self._quit.set()
+		for thread in self._threads:
+			thread.join(timeout=1.5)
+		# Releasing while a read is still blocked could crash, so only do it when safe
+		if not any(thread.is_alive() for thread in self._threads):
+			self.capture.release()
 
 
 def _inherit(face, old_faces):
@@ -373,100 +463,50 @@ def _draw_overlay(self, widget, cr):
 
 
 def capture_frame(self):
-	"""Timer callback: True = keep running, False = stop."""
-	if self.capture is None:
+	"""Redraw timer: shows the newest frame and detection result, never blocks."""
+	pipeline = getattr(self, "_pipeline", None)
+	if pipeline is None:
 		self._capture_source = None
 		return False
 
-	ret, frame = self.capture.read()
+	if pipeline.failed:
+		self.builder.get_object("facelabel").set_text(_("Camera disconnected"))
+		self.builder.get_object("matchlabel").set_text("")
+		self._capture_source = None
+		return False
 
-	if not ret or frame is None:
-		self.consecutive_failures += 1
-		if self.consecutive_failures >= 10:
-			self.builder.get_object("facelabel").set_text(_("Camera disconnected"))
-			self.builder.get_object("matchlabel").set_text("")
-			self._capture_source = None
-			return False  # Stop the timer
+	with pipeline.lock:
+		frame, frame_id = pipeline.frame, pipeline.frame_id
+		faces = pipeline.faces
+		darkness, is_too_dark = pipeline.darkness
+
+	# Nothing new since the last redraw
+	if frame is None or frame_id == self._shown_id:
 		return True
-
-	self.consecutive_failures = 0
-	self.frame_count += 1
-
-	# Lazy-load models on first valid frame (active_user may not have been set during on_page_switch)
-	if self.face_engine is not None and not getattr(
-		self, "_models_load_attempted", True
-	):
-		self._models_load_attempted = True
-		user = getattr(self, "active_user", "")
-		if user:
-			self.face_engine.load_all_users()
-			self.face_engine.load_models(user)
+	self._shown_id = frame_id
+	self.last_faces = faces
 
 	# Fit the video to whatever space the window gives it (keeps aspect ratio)
 	area = self.builder.get_object("videooverlay")
 	aw, ah = area.get_allocated_width(), area.get_allocated_height()
 	if aw > 50 and ah > 50:
 		fh, fw = frame.shape[:2]
-		fit = min(aw / fw, ah / fh)
-		self.scaling_factor = max(0.2, min(fit, 3.0))
+		self.scaling_factor = max(0.2, min(aw / fw, ah / fh, 3.0))
 
-	# Resize for display
-	display_frame = self.cv2.resize(
-		frame,
-		None,
-		fx=self.scaling_factor,
-		fy=self.scaling_factor,
-		interpolation=self.cv2.INTER_AREA,
-	)
-
+	display_frame = self.cv2.resize(frame, None, fx=self.scaling_factor, fy=self.scaling_factor, interpolation=self.cv2.INTER_AREA)
 	self.display_size = (display_frame.shape[1], display_frame.shape[0])
 
-	# Convert to grayscale for detection/darkness
-	gray = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
-
-	# Run darkness analysis and face detection
 	if self.face_engine is not None:
-		darkness, is_too_dark = self.face_engine.compute_darkness(gray)
+		# Brightness: a full bar means a well lit frame
+		self.builder.get_object("brightnessbar").set_value(100 - darkness)
+		self.builder.get_object("darkwarning").set_text(_("⚠ Too dark") if is_too_dark else "")
 
-		# Update brightness bar (invert: high brightness = high bar value)
-		brightnessbar = self.builder.get_object("brightnessbar")
-		brightnessbar.set_value(100 - darkness)
-
-		# Update dark warning
-		darkwarning = self.builder.get_object("darkwarning")
-		if is_too_dark:
-			darkwarning.set_text(_("⚠ Too dark"))
-		else:
-			darkwarning.set_text("")
-
-		# Run detection every DETECT_INTERVAL frames, encoding every ENCODE_INTERVAL frames
-		do_detect = self.frame_count % DETECT_INTERVAL == 0
-		do_encode = (
-			do_detect
-			and self.encoding_enabled
-			and (self.frame_count % ENCODE_INTERVAL == 0)
-		)
-		if do_detect:
-			try:
-				new_faces = self.face_engine.detect_and_encode(
-					frame, gray, do_encode=do_encode
-				)
-				if not do_encode and self.encoding_enabled:
-					# Detection-only frame: keep the last known match result
-					# for faces that are still there (matched by index)
-					new_faces = [_inherit(f, self.last_faces) for f in new_faces]
-				self.last_faces = new_faces
-			except Exception:
-				self.last_faces = []
-
-		# Update status strip labels
-		facelabel = self.builder.get_object("facelabel")
-		facelabel.set_text(_("Faces: ") + str(len(self.last_faces)))
+		self.builder.get_object("facelabel").set_text(_("Faces: ") + str(len(faces)))
 
 		# Info panel readout
 		panel = getattr(self, "_model_panel", None)
 		if panel:
-			matched = [f for f in self.last_faces if f.identity]
+			matched = [f for f in faces if f.identity]
 			if matched:
 				f = matched[0]
 				panel[0].set_text("%s / %s\n%d%% (distance %.3f)" % (
@@ -476,11 +516,11 @@ def capture_frame(self):
 				panel[0].set_text("—")
 			panel[1].set_text(
 				"\n".join("%s (%d model%s)" % (u, n, "" if n == 1 else "s")
-						  for u, n in self.face_engine.enrolled.items()) or "—"
+					for u, n in self.face_engine.enrolled.items()) or "—"
 			)
 
 		matchlabel = self.builder.get_object("matchlabel")
-		if len(self.last_faces) == 0:
+		if len(faces) == 0:
 			matchlabel.set_text(_("No face detected"))
 		elif not self.encoding_enabled:
 			matchlabel.set_text(_("Encoding disabled"))
@@ -488,28 +528,24 @@ def capture_frame(self):
 			matchlabel.set_text(_("No models loaded"))
 		else:
 			parts = []
-			for i, face in enumerate(self.last_faces):
+			for i, face in enumerate(faces):
 				if face.best_distance is not None:
-					symbol = "✓" if face.is_match else "✗"
-					who = face.identity or "Unknown"
+					who = face.identity or _("Unknown")
 					parts.append("{} {}% {}".format(
-						who, self.face_engine.confidence(face.best_distance), symbol))
+						who, self.face_engine.confidence(face.best_distance), "✓" if face.is_match else "✗"))
 				else:
-					parts.append("Face {}".format(i + 1))
+					parts.append(_("Face {}").format(i + 1))
 			matchlabel.set_text(" | ".join(parts))
 
-	# Trigger overlay redraw
 	faceoverlay = self.builder.get_object("faceoverlay")
 	if faceoverlay is not None:
 		faceoverlay.queue_draw()
 
-	# Render video frame straight from raw RGB bytes
+	# Show the frame straight from raw RGB bytes
 	rgb = self.cv2.cvtColor(display_frame, self.cv2.COLOR_BGR2RGB)
 	h, w = rgb.shape[:2]
 	self.opencvimage.set_from_pixbuf(
-		pixbuf.Pixbuf.new_from_bytes(
-			glib.Bytes.new(rgb.tobytes()), pixbuf.Colorspace.RGB, False, 8, w, h, w * 3
-		)
+		pixbuf.Pixbuf.new_from_bytes(glib.Bytes.new(rgb.tobytes()), pixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
 	)
 
 	return True
