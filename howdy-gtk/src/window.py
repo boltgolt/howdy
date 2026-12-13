@@ -30,7 +30,6 @@ class MainWindow(gtk.Window):
 		self.window = self.builder.get_object("mainwindow")
 		self.userlist = self.builder.get_object("userlist")
 		self.modellistbox = self.builder.get_object("modellistbox")
-		self.opencvimage = self.builder.get_object("opencvimage")
 
 		self.window.connect("destroy", self.exit)
 		self.window.connect("delete_event", self.exit)

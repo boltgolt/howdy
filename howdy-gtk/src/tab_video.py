@@ -7,6 +7,7 @@ from i18n import _
 import paths_factory
 
 from gi.repository import Gtk as gtk
+from gi.repository import Gdk as gdk
 from gi.repository import GdkPixbuf as pixbuf
 from gi.repository import GLib as glib
 
@@ -164,6 +165,8 @@ def on_page_switch(self, notebook, page, page_num):
 		self._pipeline = _Pipeline(self.capture, self.face_engine, lambda: self.encoding_enabled)
 		self.capture = None
 		self._shown_id = -1
+		self._frame_pixbuf = None
+		self.display_size = (0, 0)
 		self._capture_source = glib.timeout_add(16, self.capture_frame)
 
 	else:
@@ -246,11 +249,11 @@ class _Pipeline:
 			passes += 1
 
 			try:
-				gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+				gray = self.engine.equalize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
 				darkness = self.engine.compute_darkness(gray)
 
 				encode = self.want_encoding() and passes % ENCODE_EVERY == 0
-				faces = self.engine.detect_and_encode(frame, gray, do_encode=encode)
+				faces = self.engine.detect_and_encode(frame, gray, do_encode=encode, frame_number=passes)
 				if not encode and self.want_encoding():
 					# Detection-only pass: keep the last match result for faces still there
 					faces = [_inherit(f, previous) for f in faces]
@@ -313,6 +316,12 @@ def _draw_overlay(self, widget, cr):
 	t = time.monotonic()
 	off_x = max(0, (widget.get_allocated_width() - img_w) // 2)
 	off_y = max(0, (widget.get_allocated_height() - img_h) // 2)
+
+	# The video frame itself, centered (the area is bigger than the picture)
+	frame = getattr(self, "_frame_pixbuf", None)
+	if frame is not None:
+		gdk.cairo_set_source_pixbuf(cr, frame, off_x, off_y)
+		cr.paint()
 
 	CYAN = (0.0, 0.9, 1.0)
 	GREEN = (0.15, 1.0, 0.55)
@@ -537,15 +546,12 @@ def capture_frame(self):
 					parts.append(_("Face {}").format(i + 1))
 			matchlabel.set_text(" | ".join(parts))
 
-	faceoverlay = self.builder.get_object("faceoverlay")
-	if faceoverlay is not None:
-		faceoverlay.queue_draw()
-
 	# Show the frame straight from raw RGB bytes
 	rgb = self.cv2.cvtColor(display_frame, self.cv2.COLOR_BGR2RGB)
 	h, w = rgb.shape[:2]
-	self.opencvimage.set_from_pixbuf(
-		pixbuf.Pixbuf.new_from_bytes(glib.Bytes.new(rgb.tobytes()), pixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
+	self._frame_pixbuf = pixbuf.Pixbuf.new_from_bytes(
+		glib.Bytes.new(rgb.tobytes()), pixbuf.Colorspace.RGB, False, 8, w, h, w * 3
 	)
+	self.builder.get_object("faceoverlay").queue_draw()
 
 	return True

@@ -61,6 +61,8 @@ class FaceEngine:
 		self.dark_threshold = config.getfloat("video", "dark_threshold", fallback=60.0)
 		self.use_cnn = config.getboolean("core", "use_cnn", fallback=False)
 		self.max_height = config.getfloat("video", "max_height", fallback=320.0)
+		# Same meaning as in compare.py, see the "rotate" option in config.ini
+		self.rotate = config.getint("video", "rotate", fallback=0)
 
 		# Initialize dlib models
 		try:
@@ -87,6 +89,30 @@ class FaceEngine:
 		# CLAHE equalizer (same as compare.py)
 		self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
+	@staticmethod
+	def _valid_models(models) -> list:
+		"""Return [(label, [encoding, ...])] for the well formed entries of a
+		model file. Anything malformed is skipped instead of raising, so one bad
+		record can't stop the healthy ones from loading."""
+		valid = []
+		if not isinstance(models, list):
+			return valid
+
+		for model in models:
+			if not isinstance(model, dict) or not isinstance(model.get("data"), list):
+				continue
+
+			encodings = [
+				e for e in model["data"]
+				if isinstance(e, list) and len(e) == 128
+				and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in e)
+			]
+			if encodings:
+				label = model.get("label")
+				valid.append((label if isinstance(label, str) else "", encodings))
+
+		return valid
+
 	def load_models(self, user: str) -> bool:
 		"""Load face encodings for a user from their .dat model file.
 
@@ -104,16 +130,10 @@ class FaceEngine:
 		try:
 			with open(model_path, "r") as f:
 				models = json.load(f)
-		except (json.JSONDecodeError, IOError):
+		except (ValueError, OSError):
 			return False
 
-		if not models:
-			return False
-
-		encodings = []
-		for model in models:
-			encodings += model["data"]
-
+		encodings = [e for _, encs in self._valid_models(models) for e in encs]
 		if not encodings:
 			return False
 
@@ -136,9 +156,9 @@ class FaceEngine:
 					models = json.load(f)
 			except (OSError, ValueError):
 				continue  # unreadable or corrupt: skip this user
-			for m in models:
-				label = m.get("label", "")
-				for e in m.get("data", []):
+
+			for label, encodings in self._valid_models(models):
+				for e in encodings:
 					encs.append(e)
 					meta.append((user, label))
 				enrolled[user] = enrolled.get(user, 0) + 1
@@ -163,6 +183,11 @@ class FaceEngine:
 			pct = 60 * (1 - (distance - t) / (2 * t))
 		return int(max(0, min(100, round(pct))))
 
+	def equalize(self, frame_gray: np.ndarray) -> np.ndarray:
+		"""Contrast-equalize a grayscale frame, as compare.py does before it
+		measures darkness and looks for faces."""
+		return self._clahe.apply(frame_gray)
+
 	def has_models(self) -> bool:
 		return self._flat_enc is not None or self._encodings is not None
 
@@ -184,62 +209,91 @@ class FaceEngine:
 		darkness = float(hist[0][0] / hist_total * 100)
 		return (darkness, darkness > self.dark_threshold)
 
+	def _rotation_code(self, frame_number: int):
+		"""The cv2 rotate code compare.py would use for this frame, or None."""
+		rotate = self.rotate
+		if rotate == 1:
+			return {1: cv2.ROTATE_90_COUNTERCLOCKWISE, 2: cv2.ROTATE_90_CLOCKWISE}.get(frame_number % 3)
+		if rotate == 2:
+			return cv2.ROTATE_90_COUNTERCLOCKWISE if frame_number % 2 == 0 else cv2.ROTATE_90_CLOCKWISE
+		if rotate == 3:
+			return cv2.ROTATE_90_COUNTERCLOCKWISE
+		if rotate == 4:
+			return cv2.ROTATE_90_CLOCKWISE
+		return None
+
+	@staticmethod
+	def _unrotate_point(x: float, y: float, code, width: int, height: int) -> tuple:
+		"""Map a point from a frame rotated by `code` back to the original one.
+		`width` and `height` are the size of the original (unrotated) frame."""
+		if code == cv2.ROTATE_90_COUNTERCLOCKWISE:
+			return (width - 1 - y, x)
+		if code == cv2.ROTATE_90_CLOCKWISE:
+			return (y, height - 1 - x)
+		return (x, y)
+
 	def detect_and_encode(
 		self,
 		frame_bgr: np.ndarray,
 		frame_gray: np.ndarray,
 		do_encode: bool = True,
+		frame_number: int = 0,
 	) -> list:
 		"""Detect faces and optionally compute encoding comparisons.
 
-		Resizes frames to max_height before detection (matching compare.py's
-		approach) for speed, then scales bounding boxes back to original
-		coordinates.
+		Follows compare.py: resize to max_height, turn the frame the way the
+		rotate option asks for, detect, then map the results back so the
+		rectangles and landmarks are in the coordinates of the frame given.
 
 		Args:
 			frame_bgr: Color BGR image for encoding (uint8)
-			frame_gray: Grayscale image for detection (uint8)
+			frame_gray: Grayscale image for detection (uint8), already
+				contrast-equalized with equalize()
 			do_encode: If True, compute face encodings and match against models
+			frame_number: Counts frames, picks the orientation for rotate modes 1 and 2
 
 		Returns:
-			List of FaceResult objects, one per detected face. Bounding boxes
-			are in original frame coordinates.
+			List of FaceResult objects, one per detected face.
 		"""
-		# Resize to max_height for faster detection (same as compare.py)
-		h = frame_gray.shape[0]
-		scale = (self.max_height / h) if h > 0 else 1.0
+		orig_h, orig_w = frame_gray.shape[:2]
+
+		# With a sideways camera the height that matters is the original width
+		height = orig_w if self.rotate >= 2 else orig_h
+		# A max_height of 0 turns resizing off, like in compare.py
+		scale = (self.max_height / height if height > 0 else 1.0) or 1.0
 
 		if scale != 1.0:
-			det_frame = cv2.resize(
-				frame_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
-			)
-			det_gray = cv2.resize(
-				frame_gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
-			)
+			det_frame = cv2.resize(frame_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+			det_gray = cv2.resize(frame_gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 		else:
 			det_frame = frame_bgr
 			det_gray = frame_gray
 
+		# Size of the resized frame before rotating, needed to map points back
+		res_h, res_w = det_gray.shape[:2]
+
+		code = self._rotation_code(frame_number)
+		if code is not None:
+			det_frame = cv2.rotate(det_frame, code)
+			det_gray = cv2.rotate(det_gray, code)
+
+		def to_original(px, py):
+			x, y = self._unrotate_point(px, py, code, res_w, res_h)
+			return (x / scale, y / scale)
+
 		# Detect faces (upsample factor 1, same as compare.py)
 		face_locations = self._detector(det_gray, 1)
-
-		# Inverse scale for mapping bounding boxes back to original coords
-		inv_scale = 1.0 / scale if scale != 0 else 1.0
 
 		results = []
 		for fl in face_locations:
 			# CNN detector returns objects with .rect attribute
-			if self.use_cnn:
-				det_rect = fl.rect
-			else:
-				det_rect = fl
+			det_rect = fl.rect if self.use_cnn else fl
 
-			# Scale bounding box back to original frame coordinates
+			# Map the bounding box back to the original frame
+			x1, y1 = to_original(det_rect.left(), det_rect.top())
+			x2, y2 = to_original(det_rect.right(), det_rect.bottom())
 			rect = dlib.rectangle(
-				int(det_rect.left() * inv_scale),
-				int(det_rect.top() * inv_scale),
-				int(det_rect.right() * inv_scale),
-				int(det_rect.bottom() * inv_scale),
+				int(min(x1, x2)), int(min(y1, y2)), int(max(x1, x2)), int(max(y1, y2))
 			)
 
 			encoding = None
@@ -248,9 +302,7 @@ class FaceEngine:
 
 			# Landmarks are cheap, so compute them on every detection
 			landmark = self._pose_predictor(det_frame, det_rect)
-			points = [
-				(p.x * inv_scale, p.y * inv_scale) for p in landmark.parts()
-			]
+			points = [to_original(p.x, p.y) for p in landmark.parts()]
 
 			identity = None
 			model_label = None

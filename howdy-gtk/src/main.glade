@@ -398,14 +398,8 @@
                         <property name="height_request">300</property>
                         <property name="visible">True</property>
                         <property name="can_focus">False</property>
-                        <child>
-                          <object class="GtkImage" id="opencvimage">
-                            <property name="visible">True</property>
-                            <property name="can_focus">False</property>
-                            <property name="icon_name">system-run</property>
-                            <property name="icon_size">6</property>
-                          </object>
-                        </child>
+                        <!-- The video frames are drawn by the faceoverlay drawing area, so
+                             the preview does not take its minimum size from the picture -->
                       </object>
                     </child>
                     <child type="overlay">
