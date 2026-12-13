@@ -11,18 +11,21 @@ from i18n import _
 
 
 def _trusted_editor(candidate):
-    """Return the absolute path of candidate if it resolves to a root-owned regular file that is executable and not writable by group or others, else None."""
+    """Return the path of an editor only root can modify, False if untrusted, None if not found"""
+
     path = shutil.which(candidate)
     if path is None:
         return None
+
     try:
         info = os.stat(path)
     except OSError:
         return None
+
     if not stat.S_ISREG(info.st_mode):
-        return None
+        return False
     if info.st_uid != 0 or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        return None
+        return False
     return path
 
 
@@ -33,19 +36,10 @@ preferred_editor = os.environ.get("EDITOR")
 # Use the user preferred editor if it resolves to a trusted executable
 if preferred_editor:
     editor = _trusted_editor(preferred_editor)
-    if not editor:
-        if shutil.which(preferred_editor):
-            print(
-                _("Ignoring EDITOR {editor}: it is not a root-owned executable, or it is writable by group or others.").format(
-                    editor=preferred_editor
-                )
-            )
-        else:
-            print(
-                _("Ignoring EDITOR {editor}: could not find it.").format(
-                    editor=preferred_editor
-                )
-            )
+    if editor is False:
+        print(_("Ignoring EDITOR {editor}: it is not a root-owned executable, or it is writable by group or others.").format(editor=preferred_editor))
+    elif editor is None:
+        print(_("Ignoring EDITOR {editor}: could not find it.").format(editor=preferred_editor))
 
 if not editor:
     for candidate in ("nano", "vi"):
