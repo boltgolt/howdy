@@ -32,6 +32,10 @@ class MainWindow(gtk.Window):
 		self.modellistbox = self.builder.get_object("modellistbox")
 		self.opencvimage = self.builder.get_object("opencvimage")
 
+		# Show the version on the about page
+		version = paths_factory.version()
+		self.builder.get_object("aboutversion").set_text(_("Version {}").format(version) if version else "")
+
 		self.window.connect("destroy", self.exit)
 		self.window.connect("delete_event", self.exit)
 

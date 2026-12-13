@@ -15,6 +15,7 @@ paths_dict = {
 datadir = get_option('prefix') / get_option('datadir') / 'howdy-gtk'
 py_conf = configuration_data(paths_dict)
 py_conf.set('data_dir', datadir)
+py_conf.set('version', meson.project_version())
 
 
 py_paths = configure_file(

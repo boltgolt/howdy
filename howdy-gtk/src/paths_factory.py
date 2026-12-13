@@ -12,6 +12,11 @@ def user_models_dir_path() -> PurePath:
     return paths.user_models_dir
 
 
+def version() -> str:
+    """Return the howdy-gtk version, or an empty string if paths.py predates it"""
+    return getattr(paths, "version", "")
+
+
 def logo_path() -> str:
     """Return the path to the logo file"""
     return str(paths.data_dir / "logo.png")
