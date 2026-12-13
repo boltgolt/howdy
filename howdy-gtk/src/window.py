@@ -1,13 +1,14 @@
 # Opens and controls main ui window
+import getpass
 import gi
 import signal
 import sys
 import os
-import elevate
 import subprocess
 
 from i18n import _
 import paths_factory
+import privilege
 
 # Make sure we have the libs we need
 gi.require_version("Gtk", "3.0")
@@ -50,7 +51,13 @@ class MainWindow(gtk.Window):
 		# Add the treeview
 		self.modellistbox.add(self.treeview)
 
-		filelist = os.listdir(paths_factory.user_models_dir_path())
+		try:
+			filelist = os.listdir(paths_factory.user_models_dir_path())
+		except PermissionError:
+			# The models directory is not readable by this user (e.g. not
+			# in the howdy group); fall back to the current user only.
+			# Model operations still work through the pkexec helper.
+			filelist = [getpass.getuser() + ".dat"]
 		self.active_user = ""
 
 		self.userlist.items = 0
@@ -79,8 +86,9 @@ class MainWindow(gtk.Window):
 		user = 'none'
 		if self.active_user: user = self.active_user
 
-		# Execute the list command to get the models
-		proc = subprocess.run(["howdy", "list", "--plain", "-U", user], capture_output=True, text=True)
+		# Execute the list command to get the models, escalating
+		# through polkit only if the models directory is not readable
+		proc = privilege.run_howdy(["list", "--plain", "-U", user], paths_factory.user_models_dir_path(), write=False)
 		status = proc.returncode
 		output = proc.stdout + proc.stderr
 
@@ -101,13 +109,11 @@ class MainWindow(gtk.Window):
 		self.treeview.set_model(self.listmodel)
 
 	def on_about_link(self, label, uri):
-		"""Open links on about page as a non-root user"""
-		try:
-			user = os.getlogin()
-		except Exception:
-			user = os.environ.get("SUDO_USER")
-
-		proc = subprocess.run(["sudo", "-u", user, "timeout", "10", "xdg-open", uri], capture_output=True, text=True)
+		"""Open links on about page as the invoking user"""
+		# The UI always runs unprivileged, so links just open directly;
+		# a root-launched UI is a misconfiguration, not something to
+		# work around.
+		proc = subprocess.run(["timeout", "10", "xdg-open", uri], capture_output=True, text=True)
 		status = proc.returncode
 		output = proc.stdout + proc.stderr
 		return True
@@ -123,9 +129,6 @@ class MainWindow(gtk.Window):
 
 # Make sure we quit on a SIGINT
 signal.signal(signal.SIGINT, signal.SIG_DFL)
-
-# Make sure we run as sudo
-elevate.elevate()
 
 # If no models have been created yet or when it is forced, start the onboarding
 if "--force-onboarding" in sys.argv or not os.path.exists(paths_factory.user_models_dir_path()):

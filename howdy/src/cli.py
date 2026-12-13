@@ -83,6 +83,17 @@ args = parser.parse_args()
 builtins.howdy_args = args
 builtins.howdy_user = args.user
 
+# The username selects the model file paths_factory.user_model_path()
+# builds (`<models_dir>/<user>.dat`), and the CLI runs as root, so an
+# unvalidated -U value is a path traversal: ".." escapes the models
+# directory and an absolute name discards it. Only a real system user
+# is ever a valid howdy user.
+try:
+	pwd.getpwnam(args.user)
+except (KeyError, ValueError):
+	print(_("Unknown user: {}").format(args.user))
+	sys.exit(1)
+
 # Check if we have rootish rights
 # This is this far down the file so running the command for help is always possible
 if os.geteuid() != 0:

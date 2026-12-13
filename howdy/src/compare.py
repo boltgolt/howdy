@@ -136,7 +136,21 @@ face_encoder = None
 
 # Try to load the face model from the models folder
 try:
-	models = json.load(open(paths_factory.user_model_path(user)))
+	# When the PAM module runs compare as an unprivileged user it passes
+	# the model as an open file descriptor (HOWDY_MODEL_FD), since a
+	# root-only model file cannot be re-opened; otherwise read the model
+	# by path as before (direct invocation, unprivileged stacks)
+	model_fd = os.environ.get("HOWDY_MODEL_FD")
+	if model_fd is not None:
+		try:
+			model_file = os.fdopen(int(model_fd))
+		except (ValueError, OSError):
+			print(_("Could not read the face model"))
+			exit(10)
+		with model_file:
+			models = json.load(model_file)
+	else:
+		models = json.load(open(paths_factory.user_model_path(user)))
 
 	for model in models:
 		encodings += model["data"]

@@ -1,7 +1,8 @@
-import subprocess
 import time
 
 from i18n import _
+import paths_factory
+import privilege
 from gi.repository import Gtk as gtk
 from gi.repository import GLib as glib
 
@@ -83,11 +84,12 @@ def on_model_add(self, button):
 def execute_add(box, dialog, entered_name):
 
 	# Run howdy without a shell so the label travels as one argument,
-	# quotes and spaces in the name can't break out of the command
-	proc = subprocess.run(
-		["howdy", "add", entered_name, "-y", "-U", box.active_user],
-		capture_output=True,
-		text=True,
+	# quotes and spaces in the name can't break out of the command.
+	# Escalates through polkit only if the models directory is not writable.
+	proc = privilege.run_howdy(
+		["add", entered_name, "-y", "-U", box.active_user],
+		paths_factory.user_models_dir_path(),
+		write=True,
 	)
 	status = proc.returncode
 	output = proc.stdout + proc.stderr
@@ -119,10 +121,10 @@ def on_model_delete(self, button):
 		dialog.destroy()
 
 		if response == gtk.ResponseType.OK:
-			proc = subprocess.run(
-				["howdy", "remove", str(id), "-y", "-U", self.active_user],
-				capture_output=True,
-				text=True,
+			proc = privilege.run_howdy(
+				["remove", str(id), "-y", "-U", self.active_user],
+				paths_factory.user_models_dir_path(),
+				write=True,
 			)
 			status = proc.returncode
 			output = proc.stdout + proc.stderr

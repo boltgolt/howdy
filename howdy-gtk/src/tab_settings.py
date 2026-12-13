@@ -1,8 +1,8 @@
 import configparser
-import subprocess
 
 from i18n import _
 import paths_factory
+import privilege
 
 from gi.repository import Gtk as gtk
 
@@ -48,7 +48,8 @@ def on_settings_save(self, button):
 	}
 
 	for name, value in settings.items():
-		proc = subprocess.run(["howdy", "set", name, value], capture_output=True, text=True)
+		# Escalates through polkit only if the config file is not writable
+		proc = privilege.run_howdy(["set", name, value], paths_factory.config_file_path(), write=True)
 		status = proc.returncode
 		output = proc.stdout + proc.stderr
 
