@@ -1,16 +1,13 @@
 # Show a window with the video stream and testing information
 
+# Force singlethreaded BLAS, dlib's matmuls can livelock when raced against other threads
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 # Import required modules
 import configparser
 import builtins
-import os
-
-# Force singlethreaded BLAS. dlib's OpenBLAS/OpenMP matmuls can livelock
-# when raced against this process's other threads.
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-os.environ.setdefault("OMP_NUM_THREADS", "1")
-os.environ.setdefault("GOTO_NUM_THREADS", "1")
-
 import json
 import sys
 import time
