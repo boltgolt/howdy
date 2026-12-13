@@ -304,7 +304,6 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
   };
 
   // Initialize gettext
-  setlocale(LC_ALL, "");
   bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
   textdomain(GETTEXT_PACKAGE);
 
