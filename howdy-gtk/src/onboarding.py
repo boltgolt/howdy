@@ -109,7 +109,12 @@ class OnboardingWindow(gtk.Window):
 			return
 
 		# Wait for the process to finish and check the status code
-		if self.proc.wait(5) != 0:
+		try:
+			status = self.proc.wait(5)
+		except subprocess.TimeoutExpired:
+			self.show_error(_("Error while downloading datafiles"), _("Download timed out"))
+
+		if status != 0:
 			self.show_error(_("Error while downloading datafiles"), " ".join(self.download_lines))
 
 		self.downloadoutputlabel.set_text(_("Done!\nClick Next to continue"))
@@ -299,10 +304,13 @@ class OnboardingWindow(gtk.Window):
 		self.window.set_focus(self.builder.get_object("scanbutton"))
 
 	def on_scanbutton_click(self, button):
-		status = self.proc.wait(2)
+		try:
+			status = self.proc.wait(2)
+		except subprocess.TimeoutExpired:
+			self.show_error(_("Error setting camera path"), _("Timed out while setting the camera path"))
 
-		# if status != 0:
-		# 	self.show_error(_("Error setting camera path"), _("Please set the camera path manually"))
+		if status != 0:
+			self.show_error(_("Error setting camera path"), _("Please set the camera path manually"))
 
 		self.dialog = gtk.MessageDialog(transient_for=self, modal=True)
 		self.dialog.set_title(_("Creating Model"))
@@ -357,7 +365,10 @@ class OnboardingWindow(gtk.Window):
 		finishbutton.show()
 		self.window.set_focus(finishbutton)
 
-		status = self.proc.wait(2)
+		try:
+			status = self.proc.wait(2)
+		except subprocess.TimeoutExpired:
+			self.show_error(_("Error setting certainty"), _("Timed out while setting certainty"))
 
 		if status != 0:
 			self.show_error(_("Error setting certainty"), _("Certainty is set to the default value, Howdy setup is complete"))

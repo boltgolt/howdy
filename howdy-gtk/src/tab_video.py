@@ -11,6 +11,19 @@ MAX_HEIGHT = 300
 MAX_WIDTH = 300
 
 
+def _camera_unavailable(self, path=None):
+	"""Show that the camera cannot be used, instead of crashing.
+
+	Updates the video tab labels so the user sees which device failed
+	and that no preview is available.
+	"""
+	print(_("Camera unavailable"))
+	if path:
+		self.builder.get_object("videoid").set_text(path.split("/")[-1])
+	self.builder.get_object("videores").set_text(_("Camera unavailable"))
+	self.builder.get_object("videoresused").set_text(_("Camera unavailable"))
+
+
 def on_page_switch(self, notebook, page, page_num):
 	if page_num == 1:
 
@@ -19,8 +32,13 @@ def on_page_switch(self, notebook, page, page_num):
 			self.config.read(paths_factory.config_file_path())
 		except Exception:
 			print(_("Can't open camera"))
+			return
 
-		path = self.config.get("video", "device_path")
+		try:
+			path = self.config.get("video", "device_path")
+		except Exception:
+			print(_("Can't open camera"))
+			return
 
 		try:
 			# if not self.cv2:
@@ -28,11 +46,23 @@ def on_page_switch(self, notebook, page, page_num):
 			self.cv2 = cv2
 		except Exception:
 			print(_("Can't import OpenCV2"))
+			_camera_unavailable(self, path)
+			return
 
 		try:
 			self.capture = cv2.VideoCapture(path)
 		except Exception:
 			print(_("Can't open camera"))
+			self.capture = None
+			_camera_unavailable(self, path)
+			return
+
+		if not self.capture.isOpened():
+			print(_("Can't open camera"))
+			self.capture.release()
+			self.capture = None
+			_camera_unavailable(self, path)
+			return
 
 		opencvbox = self.builder.get_object("opencvbox")
 
@@ -69,6 +99,14 @@ def capture_frame(self):
 		return
 
 	ret, frame = self.capture.read()
+
+	if not ret or frame is None:
+		# The camera went away (unplugged, busy, ...): stop the preview
+		# instead of resizing None and crashing the whole GUI.
+		self.capture.release()
+		self.capture = None
+		_camera_unavailable(self)
+		return
 
 	frame = self.cv2.resize(frame, None, fx=self.scaling_factor, fy=self.scaling_factor, interpolation=self.cv2.INTER_AREA)
 
