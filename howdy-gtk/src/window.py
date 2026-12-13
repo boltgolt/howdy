@@ -30,7 +30,6 @@ class MainWindow(gtk.Window):
 		self.window = self.builder.get_object("mainwindow")
 		self.userlist = self.builder.get_object("userlist")
 		self.modellistbox = self.builder.get_object("modellistbox")
-		self.opencvimage = self.builder.get_object("opencvimage")
 
 		self.window.connect("destroy", self.exit)
 		self.window.connect("delete_event", self.exit)
@@ -143,6 +142,8 @@ MainWindow.on_model_delete = tab_models.on_model_delete
 import tab_video
 MainWindow.on_page_switch = tab_video.on_page_switch
 MainWindow.capture_frame = tab_video.capture_frame
+MainWindow._draw_overlay = tab_video._draw_overlay
+MainWindow._on_encoding_toggle = tab_video._on_encoding_toggle
 import tab_settings
 MainWindow.load_settings = tab_settings.load_settings
 MainWindow.on_settings_changed = tab_settings.on_settings_changed
