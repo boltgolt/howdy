@@ -1,8 +1,13 @@
 # Save the face of the user in encoded form
 
+
+# Force singlethreaded BLAS, dlib's matmuls can livelock when raced against other threads
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 # Import required modules
 import time
-import os
 import sys
 import json
 import configparser
