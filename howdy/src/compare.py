@@ -295,9 +295,13 @@ while True:
 	frame = rotate_frame(frame, rotate, frames)
 	gsframe = rotate_frame(gsframe, rotate, frames)
 
-	# Get all faces from that frame as encodings
-	# Upsamples 1 time
-	face_locations = face_detector(gsframe, 1)
+	# Get all faces from that frame as encodings. For HOG, try without
+	# upsampling first and fall back to 1x upsampling only if needed.
+	face_locations = (
+		fl
+		for upsample in ((1,) if use_cnn else (0, 1))
+		for fl in face_detector(gsframe, upsample)
+	)
 	# Loop through each face
 	for fl in face_locations:
 		if use_cnn:
