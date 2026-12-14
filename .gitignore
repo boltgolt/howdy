@@ -128,3 +128,6 @@ debian/howdy
 
 # Meson
 subprojects/
+
+# Fedora packaging (the *.spec rule above is for PyInstaller)
+!/howdy/fedora/*.spec

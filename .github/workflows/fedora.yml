@@ -1,0 +1,94 @@
+name: fedora
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, master]
+    tags: ['v*']
+    paths: ['howdy/**', '.copr/**', '.github/workflows/fedora.yml']
+  pull_request:
+    paths: ['howdy/**', '.copr/**', '.github/workflows/fedora.yml']
+
+jobs:
+  build:
+    name: Build RPMs (Fedora ${{ matrix.fedora }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [44]
+    container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
+    steps:
+      - name: Install build tools
+        run: dnf -y install git make rpm-build rpmdevtools dnf-plugins-core
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # make-srpm.sh needs the tags for the version
+
+      - name: Make SRPMs the way COPR does
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          mkdir -p srpm
+          make -f "$PWD/.copr/Makefile" -C howdy/fedora srpm outdir="$PWD/srpm" spec=python-dlib.spec
+          make -f "$PWD/.copr/Makefile" -C howdy/fedora srpm outdir="$PWD/srpm" spec=howdy.spec
+          ls -l srpm
+
+      - name: Build python-dlib
+        run: |
+          rpm -i --define "_topdir $PWD/rpm" srpm/python-dlib-*.src.rpm
+          dnf -y builddep rpm/SPECS/python-dlib.spec
+          rpmbuild -br --define "_topdir $PWD/rpm" rpm/SPECS/python-dlib.spec || true
+          dnf -y builddep rpm/SRPMS/python-dlib-*.buildreqs.nosrc.rpm
+          rpmbuild -bb --define "_topdir $PWD/rpm" rpm/SPECS/python-dlib.spec
+
+      - name: Build howdy
+        run: |
+          dnf -y install rpm/RPMS/*/python3-dlib-*.rpm
+          rpm -i --define "_topdir $PWD/rpm" srpm/howdy-*.src.rpm
+          dnf -y builddep rpm/SPECS/howdy.spec
+          rpmbuild -bb --define "_topdir $PWD/rpm" rpm/SPECS/howdy.spec
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpms-fedora-${{ matrix.fedora }}
+          path: |
+            rpm/RPMS/*/*.rpm
+            srpm/*.src.rpm
+          if-no-files-found: error
+
+  smoke-test:
+    name: Install in a clean Fedora ${{ matrix.fedora }}
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [44]
+    container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpms-fedora-${{ matrix.fedora }}
+          path: pkgs
+
+      - name: Install the packages
+        run: |
+          find pkgs -name '*.rpm' ! -name '*.src.rpm' ! -name '*debug*' | tee list
+          dnf -y install $(cat list)
+
+      - name: Check what we shipped
+        run: |
+          set -x
+          howdy version
+          howdy list
+          test -f /etc/howdy/config.ini
+          pam=$(rpm -ql howdy | grep '/security/pam_howdy.so$')
+          ldd "$pam" | tee /dev/stderr | grep -q 'not found' && exit 1
+          python3 -c 'import dlib, cv2, numpy; print(dlib.__version__)'
+          # the paths compiled into the PAM module must exist in the installed package
+          for f in $(strings "$pam" | grep -E '^/(usr|etc)/.*(compare\.py|config\.ini)$' | sort -u); do
+              test -e "$f" || { echo "missing $f"; exit 1; }
+          done
+          ls -l /usr/share/dlib-data/
+          test -e /usr/share/selinux/packages/targeted/howdy.pp.bz2
+          rpm -q howdy howdy-selinux python3-dlib
