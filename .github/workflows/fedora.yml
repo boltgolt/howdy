@@ -74,13 +74,18 @@ jobs:
       - name: Install the packages
         run: |
           find pkgs -name '*.rpm' ! -name '*.src.rpm' ! -name '*debug*' | tee list
-          dnf -y install $(cat list)
+          dnf -y install binutils $(cat list)
 
       - name: Check what we shipped
         run: |
           set -x
-          howdy version
-          howdy list
+          # howdy refuses to act on root itself, so give it a normal user
+          useradd -m tester
+          howdy -U tester version
+          # no face enrolled yet: list must say so and exit 1, nothing else
+          if howdy -U tester list >list.out 2>&1; then cat list.out; exit 1; fi
+          cat list.out
+          grep -q 'not been initialized' list.out
           test -f /etc/howdy/config.ini
           pam=$(rpm -ql howdy | grep '/security/pam_howdy.so$')
           ldd "$pam" | tee /dev/stderr | grep -q 'not found' && exit 1
