@@ -125,8 +125,11 @@ print(_("\nPlease look straight into the camera"))
 # Give the user time to read
 time.sleep(2)
 
-# Will contain found face encodings
-enc = []
+# Encodings of the frames in which exactly one face was found
+captured = []
+# How many of those to collect, and the fewest we can choose from
+wanted_frames = 5
+needed_frames = 3
 # Count the number of read frames
 frames = 0
 # Count the number of illuminated read frames
@@ -136,7 +139,6 @@ valid_frames = 0
 dark_tries = 0
 # Track the running darkness total
 dark_running_total = 0
-face_locations = None
 
 dark_threshold = config.getfloat("video", "dark_threshold", fallback=60)
 
@@ -148,8 +150,8 @@ rotate = config.getint("video", "rotate", fallback=0)
 
 clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
-# Loop through frames till we hit a timeout
-while frames < 60:
+# Loop through frames till we have enough faces or hit a timeout
+while frames < 60 and len(captured) < wanted_frames:
 	frames += 1
 
 	if exposure != -1:
@@ -193,14 +195,27 @@ while frames < 60:
 	# Get all faces from that frame as encodings
 	face_locations = face_detector(gsframe, 1)
 
-	# If we've found at least one, we can continue
-	if face_locations:
-		break
+	if not face_locations:
+		continue
+
+	# If more than 1 faces are detected we can't know which one belongs to the user
+	if len(face_locations) > 1:
+		video_capture.release()
+		print(_("Multiple faces detected, aborting"))
+		sys.exit(1)
+
+	face_location = face_locations[0]
+	if use_cnn:
+		face_location = face_location.rect
+
+	# Get the encoding of the face in this frame
+	face_landmark = pose_predictor(frame, face_location)
+	captured.append(np.array(face_encoder.compute_face_descriptor(frame, face_landmark, 1)))
 
 video_capture.release()
 
 # If we've found no faces, try to determine why
-if not face_locations:
+if not captured:
 	if valid_frames == 0:
 		print(_("Camera saw only black frames - is IR emitter working?"))
 	elif valid_frames == dark_tries:
@@ -210,20 +225,24 @@ if not face_locations:
 		print(_("No face detected, aborting"))
 	sys.exit(1)
 
-# If more than 1 faces are detected we can't know which one belongs to the user
-elif len(face_locations) > 1:
-	print(_("Multiple faces detected, aborting"))
+if len(captured) < needed_frames:
+	print(_("Your face was only found in {found} frames, {needed} are needed, please try again").format(found=len(captured), needed=needed_frames))
 	sys.exit(1)
 
-face_location = face_locations[0]
-if use_cnn:
-	face_location = face_location.rect
+# A single frame can be caught mid-blink, half lit or with the head turned, so
+# use the one closest to the others: the lowest median distance to the rest
+distances = np.linalg.norm(np.array(captured)[:, None] - np.array(captured)[None, :], axis=2)
+medians = [np.median(np.delete(row, i)) for i, row in enumerate(distances)]
+best = int(np.argmin(medians))
 
-# Get the encodings in the frame
-face_landmark = pose_predictor(frame, face_location)
-face_encoding = np.array(face_encoder.compute_face_descriptor(frame, face_landmark, 1))
+# Frames of a still user should match each other at least as well as a later
+# login has to match the model
+if medians[best] > config.getfloat("video", "certainty", fallback=3.5) / 10:
+	print(_("The captured frames differ too much from each other"))
+	print(_("Hold still, look straight into the camera and try again"))
+	sys.exit(1)
 
-insert_model["data"].append(face_encoding.tolist())
+insert_model["data"].append(captured[best].tolist())
 
 # Insert full object into the list
 encodings.append(insert_model)
