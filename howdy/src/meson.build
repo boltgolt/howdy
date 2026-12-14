@@ -39,6 +39,7 @@ py_sources = {
         'recorders/ffmpeg_reader.py',
         'recorders/pyv4l2_reader.py',
         'recorders/v4l2.py',
+        'recorders/v4l2_reader.py',
         'recorders/video_capture.py',
     ],
     'rubberstamps': [
