@@ -87,6 +87,10 @@ jobs:
           cat list.out
           grep -q 'not been initialized' list.out
           test -f /etc/howdy/config.ini
+          # KDE's lock screen authenticates as the user, so config and models
+          # must stay readable by them: nothing in /etc/howdy may be root-only
+          su tester -c 'test -r /etc/howdy/config.ini'
+          test "$(stat -c %a /etc/howdy/config.ini)" = 644
           pam=$(rpm -ql howdy | grep '/security/pam_howdy.so$')
           ldd "$pam" | tee /dev/stderr | grep -q 'not found' && exit 1
           python3 -c 'import dlib, cv2, numpy; print(dlib.__version__)'

@@ -6,7 +6,7 @@ module that Fedora itself no longer ships.
 
 ## Installing
 
-    sudo dnf copr enable <owner>/howdy
+    sudo dnf copr enable alvarogarinf/howdy
     sudo dnf install howdy
     sudo howdy add        # enroll your face
     sudo howdy test
@@ -31,7 +31,10 @@ Login and lock screen with SELinux enforcing also need the policy module:
 
 Config lives in `/etc/howdy/config.ini`, enrolled faces in
 `/etc/howdy/models` (never removed by the package), snapshots in
-`/var/log/howdy/snapshots`. `howdy-gtk` is not packaged: it imports the
+`/var/log/howdy/snapshots`. Both stay readable by the user (config is
+0644, models are whatever `howdy add` creates, nothing is made root-only):
+KDE's lock screen authenticates as the user, not root, and needs to read
+them. `howdy-gtk` is not packaged: it imports the
 Python `elevate` module, which Fedora does not have.
 
 ## How the packages are built
