@@ -85,12 +85,13 @@ jobs:
           # no face enrolled yet: list must say so and exit 1, nothing else
           if howdy -U tester list >list.out 2>&1; then cat list.out; exit 1; fi
           cat list.out
-          grep -q 'not been initialized' list.out
+          grep -q -E 'not been initialized|No face model known' list.out
           test -f /etc/howdy/config.ini
           # KDE's lock screen authenticates as the user, so config and models
           # must stay readable by them: nothing in /etc/howdy may be root-only
           su tester -c 'test -r /etc/howdy/config.ini'
           test "$(stat -c %a /etc/howdy/config.ini)" = 644
+          test "$(stat -c %a /etc/howdy/models)" = 755
           pam=$(rpm -ql howdy | grep '/security/pam_howdy.so$')
           ldd "$pam" | tee /dev/stderr | grep -q 'not found' && exit 1
           python3 -c 'import dlib, cv2, numpy; print(dlib.__version__)'
@@ -98,6 +99,19 @@ jobs:
           for f in $(strings "$pam" | grep -E '^/(usr|etc)/.*(compare\.py|config\.ini)$' | sort -u); do
               test -e "$f" || { echo "missing $f"; exit 1; }
           done
-          ls -l /usr/share/dlib-data/
+          ls -l /usr/share/howdy/dlib-data/
           test -e /usr/share/selinux/packages/targeted/howdy.pp.bz2
-          rpm -q howdy howdy-selinux python3-dlib
+          rpm -q howdy howdy-data howdy-selinux python3-dlib
+          # Fedora-only behaviour from the patches: an invalid rubberstamp
+          # rule must reject the login (exit 15), not skip the check
+          cat > /tmp/stamp.py <<'EOF'
+          import configparser, sys
+          sys.path.insert(0, "/usr/share/howdy")
+          import rubberstamps
+          config = configparser.ConfigParser()
+          config.read_dict({"rubberstamps": {"stamp_rules": "invalid"}})
+          rubberstamps.execute(config, None, dict.fromkeys(
+              ["video_capture", "face_detector", "pose_predictor", "clahe"]))
+          EOF
+          rc=0; su tester -c 'python3 /tmp/stamp.py' || rc=$?
+          test "$rc" = 15

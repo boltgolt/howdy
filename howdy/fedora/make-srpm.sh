@@ -4,9 +4,10 @@
 #   make-srpm.sh [howdy.spec|python-dlib.spec] [outdir]
 #
 # howdy.spec: the version comes from the newest v* tag, so a tagged release
-# builds as 3.0.2-1 and a commit past it as 3.0.2^12.gabcdef0-1 (sorts after
-# the release, before the next one). The source tarball is the git tree
-# itself, so what is built is exactly what is checked out.
+# builds as 3.0.2-<Release> and a commit past it as 3.0.2^12.gabcdef0-<Release>
+# (sorts after the release, before the next one). Release stays as in the
+# spec. The source tarball is the git tree itself, so what is built is
+# exactly what is checked out, plus the Fedora-only patches in this directory.
 # python-dlib.spec: the version stays in the spec; sources are downloaded.
 # Needs: git, rpm-build, rpmdevtools (spectool).
 set -euo pipefail
@@ -19,6 +20,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/SOURCES" "$outdir"
 cp "$here/$spec" "$work/$spec"
+# local sources and patches named in the spec live next to it
+cp "$here"/*.patch "$here"/README.fedora "$work/SOURCES/"
 
 if [ "$spec" = howdy.spec ]; then
     if desc=$(git -C "$root" describe --tags --match 'v[0-9]*' --abbrev=7 HEAD 2>/dev/null); then

@@ -1,86 +1,106 @@
-# python-dlib: Python bindings for the dlib machine-learning toolkit.
-#
-# Fedora dropped python-dlib from its repos; Howdy needs it. This spec builds
-# ONLY the Python module (no GUI, no CUDA) so the build is reproducible on any
-# host and pulls no X11 at runtime.
-#
-# IMPORTANT: dlib's cmake auto-detects a CUDA toolkit if one exists on the
-# builder (e.g. /usr/local/cuda) and then fails to compile when nvcc rejects
-# the host gcc (gcc >= 15). dlib's setup.py forwards any DLIB_* environment
-# variable as a -D cmake flag, so we hard-force DLIB_USE_CUDA=OFF below.
-# (CMAKE_ARGS is IGNORED by dlib's setup.py -- only DLIB_* env vars work.)
-
-%global pypi_name dlib
-
-# The extension is compiled by cmake inside pip's build dir; find-debuginfo
-# produces an empty debugsource file list there, which aborts the build.
-%undefine _debugsource_packages
+# Upstream KISS FFT, only for its license notice; dlib compiles a copy of it
+%global kissfft_commit  e5e3fac46e0d94a8f8170c06706b7a4218828333
 
 Name:           python-dlib
 Version:        20.0.1
-Release:        1%{?dist}
+Release:        3%{?dist}
 Summary:        Python bindings for the dlib machine learning toolkit
 
-# dlib is Boost Software License 1.0
-License:        BSL-1.0
-URL:            http://dlib.net/
-Source0:        %{pypi_source dlib}
+# dlib is BSL-1.0 except:
+#   dlib/fft/kiss_fft.h: BSD-3-Clause
+#   pybind11 headers compiled into the module: BSD-3-Clause
+#   dlib/general_hash/murmur_hash3.h: MurmurHash3 algorithm, public domain
+License:        BSL-1.0 AND BSD-3-Clause AND LicenseRef-Fedora-Public-Domain
+URL:            http://dlib.net
+Source0:        https://github.com/davisking/dlib/archive/v%{version}/dlib-%{version}.tar.gz
+Source1:        https://raw.githubusercontent.com/mborgerding/kissfft/%{kissfft_commit}/COPYING#/kissfft-COPYING
+Source2:        https://raw.githubusercontent.com/mborgerding/kissfft/%{kissfft_commit}/LICENSES/BSD-3-Clause#/kissfft-BSD-3-Clause
+# Fedora-specific, not suitable upstream:
+# - build against the system pybind11 instead of the bundled copy
+# - link BLAS/LAPACK through FlexiBLAS, per Fedora BLAS policy
+# - do not enable SSE4/AVX based on the build host CPU
+# - do not let pybind11 strip the module, so debuginfo can be extracted
+Patch0:         dlib-fedora.patch
 
-BuildRequires:  python3-devel
-BuildRequires:  python3dist(setuptools)
-BuildRequires:  python3dist(packaging)
 BuildRequires:  gcc-c++
 BuildRequires:  cmake
-BuildRequires:  make
-# BLAS/LAPACK for the matrix routines used by face recognition
-BuildRequires:  openblas-devel
-BuildRequires:  lapack-devel
-# system image codecs (dlib bundles copies it will use if these are absent;
-# prefer the system libraries)
-BuildRequires:  libjpeg-turbo-devel
-BuildRequires:  libpng-devel
-BuildRequires:  libwebp-devel
-BuildRequires:  giflib-devel
+BuildRequires:  pkgconfig
+BuildRequires:  python3-devel
+BuildRequires:  python3-pytest
+BuildRequires:  python3dist(numpy)
+BuildRequires:  pybind11-devel
+BuildRequires:  pkgconfig(flexiblas)
+BuildRequires:  pkgconfig(libjpeg)
+BuildRequires:  pkgconfig(libpng)
 
 %global _description %{expand:
 dlib is a modern C++ toolkit containing machine learning algorithms and
-tools for creating complex software to solve real world problems.
-This package provides the Python 3 bindings (the "dlib" module), built
-without CUDA and without GUI support.}
+tools for creating complex software to solve real world problems. This
+package provides its Python bindings, including face detection, facial
+landmark prediction and face recognition.}
 
 %description %_description
 
-%package -n python3-dlib
+%package -n     python3-dlib
 Summary:        %{summary}
+# Copy of KISS FFT in dlib/fft/kiss_fft.h
+Provides:       bundled(kissfft)
 
 %description -n python3-dlib %_description
 
+
 %prep
-%autosetup -n %{pypi_name}-%{version}
+%autosetup -p1 -n dlib-%{version}
+# Bundled pybind11, cblas, libjpeg, libpng and zlib; the system ones are used
+rm -r dlib/external
+cp -p %{SOURCE1} %{SOURCE2} .
+cp -p %{_licensedir}/pybind11-devel/LICENSE pybind11-LICENSE
+
 
 %generate_buildrequires
 %pyproject_buildrequires
 
+
 %build
-# Force-disable CUDA even if the build host has a CUDA toolkit installed,
-# and skip GUI (X11) support entirely. setup.py forwards DLIB_* env vars
-# to cmake as -DDLIB_...=... flags.
-export DLIB_USE_CUDA=OFF
+# setup.py forwards every DLIB_* environment variable to CMake
 export DLIB_NO_GUI_SUPPORT=ON
+export DLIB_USE_CUDA=OFF
+export DLIB_USE_BLAS=ON
+export DLIB_USE_LAPACK=ON
+export DLIB_USE_MKL_FFT=OFF
+export DLIB_JPEG_SUPPORT=ON
+export DLIB_PNG_SUPPORT=ON
+export DLIB_GIF_SUPPORT=OFF
+export DLIB_WEBP_SUPPORT=OFF
+export DLIB_JXL_SUPPORT=OFF
+export DLIB_LINK_WITH_SQLITE3=OFF
+# Each compiler process needs up to ~2 GiB of RAM
+%constrain_build -m 2048
+export CMAKE_BUILD_PARALLEL_LEVEL=%{_smp_build_ncpus}
 %pyproject_wheel
+
 
 %install
 %pyproject_install
-%pyproject_save_files dlib '_dlib*'
+%pyproject_save_files -l dlib _dlib_pybind11
+
 
 %check
-%pyproject_check_import dlib
+%pyproject_check_import
+%pytest tools/python/test
+
 
 %files -n python3-dlib -f %{pyproject_files}
-%license dlib/LICENSE.txt
 %doc README.md
+%license kissfft-COPYING kissfft-BSD-3-Clause pybind11-LICENSE
+
 
 %changelog
-* Sun Aug 23 2026 Scott Nelson <scottdnelson.coffee@gmail.com> - 20.0.1-1
-- Initial package for COPR: Python module only, no CUDA, no GUI support
-- Force DLIB_USE_CUDA=OFF so a host CUDA toolkit can never break the build
+* Sat Nov 14 2026 Alvaro Garcia Infante <alvarogarciainfante@gmail.com> - 20.0.1-3
+- Run the NumPy image binding tests when rebuilding for each Fedora Python ABI
+
+* Wed Sep 23 2026 Alvaro Garcia Infante <alvarogarciainfante@gmail.com> - 20.0.1-2
+- Ship the license notices of the bundled KISS FFT and of pybind11
+
+* Wed Sep 23 2026 Alvaro Garcia Infante <alvarogarciainfante@gmail.com> - 20.0.1-1
+- Initial package
