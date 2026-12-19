@@ -39,3 +39,17 @@ The `workaround` option from the config file can be overridden for a single serv
 ``` pam
 auth  sufficient  pam_howdy.so  workaround=native
 ```
+
+For `su` and similar services, PAM's target user is the account being switched
+to (often `root`), while the enrolled face belongs to the original caller.
+Use `auth_user=ruser` to select the model using `PAM_RUSER` instead:
+
+``` pam
+auth  required  pam_howdy.so  auth_user=ruser
+auth  required  pam_unix.so
+```
+
+This option is opt-in. Only enable it for a trusted service that sets
+`PAM_RUSER` to the authenticated original user. If `PAM_RUSER` is missing,
+Howdy returns an authentication error rather than falling back to the target
+user's model.
