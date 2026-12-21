@@ -445,6 +445,9 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
       return pam_res;
     }
 
+    pam_syslog(pamh, LOG_INFO,
+               "Password entered before face recognition finished");
+
     // The password has been entered, we are passing it to PAM stack
     return PAM_IGNORE;
   }
@@ -468,6 +471,11 @@ auto identify(pam_handle_t *pamh, int flags, int argc, const char **argv,
     if (pam_res != PAM_SUCCESS) {
       return howdy_status(pamh, username, status, config, conv_function);
     }
+
+    // Only log why the face check failed, the user doesn't need to see it as
+    // they already entered their password
+    howdy_error(pamh, status, config,
+                [](int, const char *) -> int { return PAM_SUCCESS; });
 
     // The password has been entered, we are passing it to PAM stack
     return PAM_IGNORE;
