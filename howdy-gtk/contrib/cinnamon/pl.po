@@ -1,0 +1,65 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Presence and lock"
+msgstr "Obecność i blokada"
+
+msgid "Lock when away"
+msgstr "Blokuj po odejściu"
+
+msgid "Face absent (s)"
+msgstr "Brak twarzy (s)"
+
+msgid "Idle before monitoring (s)"
+msgstr "Bezczynność przed obserwacją (s)"
+
+msgid "Polling interval (s)"
+msgstr "Odstęp między próbami (s)"
+
+msgid "Turn off display after locking"
+msgstr "Wyłącz ekran po blokadzie"
+
+msgid "Wake on return"
+msgstr "Wybudzaj po powrocie"
+
+msgid "Start Howdy on wake"
+msgstr "Uruchom Howdy po wybudzeniu"
+
+msgid "Inhibit idle while a face is visible"
+msgstr "Wstrzymaj wygaszacz przy wykryciu twarzy"
+
+msgid "Any face can delay locking. Howdy verifies identity."
+msgstr "Dowolna twarz może opóźnić blokadę. Tożsamość sprawdza Howdy."
+
+msgid "Service error. Check mint-presence and retry."
+msgstr "Błąd usługi. Sprawdź mint-presence i spróbuj ponownie."
+
+msgid "Face detected"
+msgstr "Wykryto twarz"
+
+msgid "No face detected"
+msgstr "Brak twarzy"
+
+msgid "Camera unavailable"
+msgstr "Kamera niedostępna"
+
+msgid "Service active"
+msgstr "Usługa aktywna"
+
+msgid "Service inactive"
+msgstr "Usługa nieaktywna"
+
+msgid "Click Apply to save defaults."
+msgstr "Kliknij Zastosuj, aby zapisać domyślne ustawienia."
+
+msgid "Please wait…"
+msgstr "Proszę czekać…"
+
+msgid "Apply"
+msgstr "Zastosuj"
+
+msgid "Restore defaults"
+msgstr "Przywróć domyślne"
+
+msgid "Test presence"
+msgstr "Testuj wykrywanie obecności"
