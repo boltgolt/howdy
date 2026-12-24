@@ -1,0 +1,8 @@
+auth [success=3 default=ignore] pam_unix.so nullok try_first_pass
+auth [success=2 default=ignore] /lib/security/howdy/pam_howdy.so
+auth [success=1 default=ignore] pam_fprintd.so max-tries=1 timeout=10
+auth requisite pam_deny.so
+auth required pam_permit.so
+auth required pam_ecryptfs.so unwrap
+auth optional pam_cap.so
+auth optional pam_gnome_keyring.so

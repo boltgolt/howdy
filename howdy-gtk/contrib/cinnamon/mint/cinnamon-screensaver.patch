@@ -1,0 +1,33 @@
+--- a/unlock.py
++++ b/unlock.py
+@@ -227,6 +227,30 @@
+         self.password_entry.placeholder_text = prompt
+         self.password_entry.set_placeholder_text(self.password_entry.placeholder_text)
+
++        # Mint Presence: one empty reply to the current Cinnamon prompt only.
++        import os, time
++        from gi.repository import GLib
++        token = '/run/user/%d/mint-presence-return' % os.getuid()
++        try:
++            st = os.lstat(token)
++            if st.st_uid != os.getuid() or not 0 <= time.time()-st.st_mtime < 4:
++                return
++            os.unlink(token)
++        except OSError:
++            return
++
++        def try_howdy():
++            if (status.Locked and status.Awake and self.get_mapped()
++                    and self.password_entry.get_mapped()
++                    and self.password_entry.is_sensitive()
++                    and not self.password_entry.get_text()
++                    and self.auth_client is auth_client
++                    and 0 <= time.time()-st.st_mtime < 4):
++                self.emit('inhibit-timeout')
++                auth_client.message_to_child(chr(10))
++            return False
++        GLib.timeout_add(450, try_howdy)
++
+     def on_authentication_info_changed(self, auth_client, info):
+         self.auth_info = info
+         self.update_authinfo_label()

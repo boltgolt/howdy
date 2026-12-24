@@ -1,0 +1,39 @@
+--- a/src/greeter-list.vala
++++ b/src/greeter-list.vala
+@@ -787,6 +787,7 @@
+     /* Not all subclasses are going to be interested in talking to lightdm, but for those that are, make it easy. */
+
+     protected bool will_clear = false;
++    private bool biometric_confirmed = false;
+     protected bool prompted = false;
+     protected bool unacknowledged_messages = false;
+
+@@ -799,6 +800,12 @@
+
+     protected void show_message_cb (string text, LightDM.MessageType type)
+     {
++        if (type == LightDM.MessageType.INFO && text == "LOCAL_BIOMETRIC_CONFIRMED")
++        {
++            biometric_confirmed = true;
++            return;
++        }
++        biometric_confirmed = false;
+         unacknowledged_messages = true;
+         show_message (text, type == LightDM.MessageType.ERROR);
+     }
+@@ -849,7 +856,7 @@
+         if (is_authenticated)
+         {
+             /* Login immediately if prompted and user has acknowledged all messages */
+-            if (prompted && !unacknowledged_messages)
++            if (biometric_confirmed || (prompted && !unacknowledged_messages))
+             {
+                 login_complete ();
+                 if (SlickGreeter.singleton.test_mode)
+@@ -895,5 +902,6 @@
+
+     protected virtual void start_authentication ()
+     {
++        biometric_confirmed = false;
+         prompted = false;
+         unacknowledged_messages = false;
