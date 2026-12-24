@@ -1,0 +1,9 @@
+[Unit]
+Description=Obecność przy laptopie — Cinnamon i Howdy
+[Service]
+ExecStart=%h/.local/bin/mint-presence
+Restart=on-failure
+RestartSec=10
+LimitCORE=0
+UMask=0077
+Nice=10

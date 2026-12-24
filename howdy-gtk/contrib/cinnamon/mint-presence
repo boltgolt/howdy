@@ -1,0 +1,208 @@
+#!/usr/bin/python3
+import os, time, subprocess, sys
+from pathlib import Path
+import json
+import tempfile
+
+defaults = dict(lock=True, absence=60, idle=8, interval=3, off=True,
+                wake=True, auth=True, inhibit=False)
+config = Path.home() / ".config/mint-presence.json"
+runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+
+def validate(values):
+    if not isinstance(values, dict) or values.keys() != defaults.keys():
+        raise ValueError("Unknown settings")
+    for key, value in values.items():
+        if type(value) is not type(defaults[key]):
+            raise ValueError(key)
+    for key, low, high in (("absence", 5, 3600), ("idle", 1, 600), ("interval", 1, 10)):
+        if not low <= values[key] <= high:
+            raise ValueError(key)
+    return values
+
+def read():
+    return validate(json.loads(config.read_text())) if config.exists() else defaults.copy()
+
+def control(*args):
+    return subprocess.run(["/usr/bin/systemctl", "--user", *args, "mint-presence.service"],
+                          timeout=10, stdout=subprocess.DEVNULL).returncode == 0
+
+def write(values):
+    validate(values)
+    with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as f:
+        json.dump(values, f)
+    os.replace(f.name, config)
+
+if __name__ == "__main__" and sys.argv[1:] in (["--read"], ["--defaults"], ["--apply"]):
+    if "--apply" in sys.argv:
+        old = read()
+        write(json.load(sys.stdin))
+        try:
+            if not control("restart"):
+                raise RuntimeError("Service restart failed")
+        except Exception:
+            write(old)
+            control("restart")
+            raise
+    print(json.dumps(dict(values=defaults if "--defaults" in sys.argv else read(),
+                          active=control("is-active", "--quiet"))))
+    sys.exit()
+
+settings = read()
+import cv2, dlib
+from gi.repository import Gio, GLib
+
+device_config=Path.home()/".config/mint-presence-devices.json"
+devices=json.loads(device_config.read_text()) if device_config.exists() else {}
+camera=os.getenv("PRESENCE_RGB", devices.get("rgb","/dev/video0"))
+infrared=os.getenv("PRESENCE_IR",devices.get("ir"))
+marker=Path(os.environ['XDG_RUNTIME_DIR'])/'mint-presence-return'
+lid=Path('/proc/acpi/button/lid/LID0/state')
+cv2.setNumThreads(1)
+detect=dlib.get_frontal_face_detector()
+
+def sample(path):
+    cap=cv2.VideoCapture(path,cv2.CAP_V4L2)
+    frames=[]
+    try:
+        if not cap.isOpened(): return None
+        for i in range(6):
+            ok,frame=cap.read()
+            if not ok: return None
+            if i>=2: frames.append(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
+    finally:
+        cap.release()
+    gray=max(frames,key=lambda f:f.std())
+    if detect(gray,0): return True
+    return bool(detect(cv2.createCLAHE(2,(8,8)).apply(gray),1))
+
+def face(returning=False):
+    rgb=sample(camera)
+    if returning and not rgb and infrared:
+        ir=sample(infrared)
+        if ir is not None: return ir
+    return rgb
+
+class Presence:
+    def __init__(self):
+        self.absent=None
+        self.armed=False
+        self.hits=0
+        self.last=None
+    def step(self,now,locked,idle,seen):
+        if self.last is not None and now-self.last>15:
+            self.__init__()
+        self.last=now
+        if not locked:
+            self.armed=False
+        if locked and self.armed and seen is None:
+            self.hits=0
+            return
+        if seen is None or (idle<settings["idle"] and not (locked and self.armed)):
+            self.absent=None
+            self.hits=0
+            self.armed=False
+            return
+        if not seen:
+            self.hits=0
+            if self.absent is None: self.absent=now
+            if now-self.absent >= (10 if locked else settings["absence"]):
+                self.armed=True
+                if not locked:
+                    if settings["lock"]: return 'lock'
+                    self.armed=False
+        else:
+            self.absent=None
+            if locked and self.armed:
+                self.hits+=1
+                if self.hits>=2:
+                    self.__init__()
+                    return 'wake'
+
+def main():
+    bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+    def call(method,args=None):
+        idle=method=='GetIdletime'
+        dest='org.cinnamon.Muffin.IdleMonitor' if idle else 'org.cinnamon.ScreenSaver'
+        path='/org/cinnamon/Muffin/IdleMonitor/Core' if idle else '/org/cinnamon/ScreenSaver'
+        return bus.call_sync(dest,path,dest,method,args,None,Gio.DBusCallFlags.NONE,6000,None).unpack()
+    def idle():
+        return call('GetIdletime')[0]/1000
+    marker.unlink(missing_ok=True)
+    print('Gotowy',call('GetActive'),idle(),flush=True)
+    (runtime / "mint-presence-ready").touch(mode=0o600)
+    cookie = None
+    def inhibit(enabled):
+        nonlocal cookie
+        if enabled == (cookie is not None):
+            return
+        name = "org.gnome.SessionManager"
+        method = "Inhibit" if enabled else "Uninhibit"
+        args = (GLib.Variant("(susu)", ("mint-presence", 0, "Face detected", 8))
+                if enabled else GLib.Variant("(u)", (cookie,)))
+        try:
+            reply = bus.call_sync(name, "/org/gnome/SessionManager", name, method,
+                                  args, None, Gio.DBusCallFlags.NONE, 2000, None)
+            cookie = reply.unpack()[0] if enabled else None
+        except GLib.Error:
+            if not enabled:
+                raise SystemExit(1)
+    state=Presence()
+    while True:
+        time.sleep(1 if state.armed else settings["interval"])
+        try:
+            if lid.exists() and 'closed' in lid.read_text():
+                inhibit(False)
+                state=Presence()
+                continue
+            if idle()<settings["idle"] and not state.armed:
+                inhibit(False)
+                state=Presence()
+                continue
+            locked=call('GetActive')[0]
+            if state.armed and not locked:
+                inhibit(False)
+                state=Presence()
+                continue
+            if locked and not settings["wake"] or not locked and not (settings["lock"] or settings["inhibit"]):
+                inhibit(False)
+                state=Presence()
+                continue
+            seen=face(locked and state.armed)
+            inhibit(bool(settings["inhibit"] and not locked and seen))
+            if locked!=call('GetActive')[0]:
+                inhibit(False)
+                state=Presence()
+                continue
+            action=state.step(time.monotonic(),locked,idle(),seen)
+            if action=='lock':
+                call('Lock',GLib.Variant('(s)',('',)))
+                print('Blokada po odejściu',flush=True)
+                time.sleep(1)
+                if settings["off"] and call('GetActive')[0] and idle()>=settings["idle"]:
+                    subprocess.run(['xset','dpms','force','off'],timeout=3)
+            elif action=='wake':
+                subprocess.run(['xset','dpms','force','on'],timeout=3)
+                if settings["auth"] and call('GetActive')[0]:
+                    time.sleep(0.5)
+                    if not call('GetActive')[0]: continue
+                    marker.touch(mode=0o600)
+                    call('SimulateUserActivity')
+                    print('Powrót — próba Howdy',flush=True)
+                    time.sleep(4)
+                    marker.unlink(missing_ok=True)
+                    print('Stan blokady po próbie',call('GetActive')[0],flush=True)
+        except Exception as exc:
+            inhibit(False)
+            marker.unlink(missing_ok=True)
+            state=Presence()
+            print(type(exc).__name__, str(exc),flush=True)
+            time.sleep(5)
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--probe"]:
+        print(json.dumps({"seen": face()}))
+    elif not sys.argv[1:]:
+        main()
+    else:
+        sys.exit(2)

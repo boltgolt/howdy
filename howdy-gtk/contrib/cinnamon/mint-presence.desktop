@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Obecność przy laptopie
+Exec=systemctl --user start mint-presence.service
+OnlyShowIn=X-Cinnamon;

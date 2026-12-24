@@ -66,6 +66,8 @@ class MainWindow(gtk.Window):
 
 		# Fill the settings tab with the current config
 		self.load_settings()
+		import tab_presence
+		tab_presence.attach(self.builder.get_object("notebook"))
 
 		self.window.show_all()
 

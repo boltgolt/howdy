@@ -31,6 +31,7 @@ sources = files(
     'src/paths_factory.py',
     'src/tab_models.py',
     'src/tab_settings.py',
+    'src/tab_presence.py',
     'src/tab_video.py',
     'src/window.py',
 )
