@@ -170,3 +170,11 @@ class VideoCapture:
 			self.internal.set(cv2.CAP_PROP_FRAME_WIDTH, self.fw)
 		if self.fh != -1:
 			self.internal.set(cv2.CAP_PROP_FRAME_HEIGHT, self.fh)
+
+		# Turn on the IR emitter last, so no other setting can reset it
+		if recording_plugin == "opencv" and self.config.getboolean("video", "ir_emitter", fallback=False):
+			from recorders import ir_emitter
+			try:
+				ir_emitter.enable(self.config.get("video", "device_path"))
+			except OSError as err:
+				print(_("Could not turn on the IR emitter: {}").format(err))
