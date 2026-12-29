@@ -78,14 +78,16 @@ pose_predictor = dlib.shape_predictor(paths_factory.shape_predictor_5_face_landm
 face_encoder = dlib.face_recognition_model_v1(paths_factory.dlib_face_recognition_resnet_model_v1_path())
 
 encodings = []
+model_indices = []
 models = None
 
 try:
 	user = builtins.howdy_user
 	models = json.load(open(paths_factory.user_model_path(user)))
 
-	for model in models:
+	for model_index, model in enumerate(models):
 		encodings += model["data"]
+		model_indices.extend([model_index] * len(model["data"]))
 except FileNotFoundError:
 	pass
 
@@ -226,7 +228,8 @@ try:
 						color = (0, 230, 0)
 
 						# Print the name of the model next to the circle
-						circle_text = "{} (certainty: {})".format(models[match_index]["label"], round(match * 10, 3))
+						model_index = model_indices[match_index]
+						circle_text = "{} (certainty: {})".format(models[model_index]["label"], round(match * 10, 3))
 						cv2.putText(overlay, circle_text, (int(x + r / 3), y - r), cv2.FONT_HERSHEY_SIMPLEX, .3, (0, 255, 0), 0, cv2.LINE_AA)
 					# If no approved matches, show red text
 					else:
